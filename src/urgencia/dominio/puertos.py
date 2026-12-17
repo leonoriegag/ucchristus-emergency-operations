@@ -6,6 +6,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
 
+from urgencia.dominio.modelos import EpisodioPaciente, ResultadoEvaluacionTemporal
+
 T = TypeVar("T")
 
 
@@ -74,7 +76,23 @@ class Repositorio(Protocol):
         ...
 
     def actualizar_reloj_dominio(self, momento: datetime) -> None:
-        """Persist a new domain clock timestamp."""
+        """Persist a new domain clock timestamp monotonically."""
+        ...
+
+    def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
+        """Return all episodes currently in EN_COLA state."""
+        ...
+
+    def listar_claves_alerta_excedido(self) -> set[tuple[str, int]]:
+        """Return (paciente_id, episodio) keys that already have a tiempo_excedido alert."""
+        ...
+
+    def obtener_ultima_saturacion_en(self) -> datetime | None:
+        """Return the emitida_en timestamp of the most recent saturacion alert, if any."""
+        ...
+
+    def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
+        """Persist escalations and alerts produced by temporal evaluation idempotently."""
         ...
 
 

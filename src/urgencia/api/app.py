@@ -4,10 +4,12 @@ from fastapi import FastAPI
 
 from urgencia.api.rutas.salud import router as salud_router
 from urgencia.config import UrgenciaConfig
+from urgencia.dominio.puertos import Reloj
 from urgencia.infraestructura.persistencia.bd import aplicar_migraciones
+from urgencia.infraestructura.reloj import RelojSistema
 
 
-def create_app(config: UrgenciaConfig | None = None) -> FastAPI:
+def create_app(config: UrgenciaConfig | None = None, reloj: Reloj | None = None) -> FastAPI:
     """Create and configure the urgencia FastAPI application."""
     resolved_config = config or UrgenciaConfig()
     aplicar_migraciones(resolved_config.URGENCIA_BD)
@@ -16,5 +18,6 @@ def create_app(config: UrgenciaConfig | None = None) -> FastAPI:
         version="0.1.0",
     )
     app.state.config = resolved_config
+    app.state.reloj = reloj or RelojSistema()
     app.include_router(salud_router)
     return app

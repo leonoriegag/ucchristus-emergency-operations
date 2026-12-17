@@ -147,9 +147,19 @@ For full schema details see [Data Model](./data-model.md); for HTTP contracts se
 
 The following tensions exist between `architecture.md` and `user-stories.md` and MUST be resolved explicitly during OpenSpec `enrich-us` / `propose` before implementation:
 
-1. **Temporal Evaluation & Read-Only `GET` (`D6` vs `RT-06`, `HU-02`, `HU-03`, `HU-04`, `HU-09`)**:
-   - `architecture.md` (D6) proposes lazy temporal evaluation triggered on `POST /eventos`, `GET /cola`, and `POST /asignaciones-box`.
-   - `user-stories.md` requires `GET` endpoints to be strictly read-only (no alert/escalation writes on `GET /cola`) and requires autonomous periodic evaluation using an injectable operational clock (`ahora_operativo`).
+1. **Temporal Evaluation & Read-Only `GET` (`D6` vs `RT-06`, `HU-02`, `HU-03`, `HU-04`, `HU-09`) — RESOLVED (`RT-06`)**:
+   - `GET` endpoints (`GET /cola`, `GET /alertas`, etc.) are strictly **read-only** and compute projections at `referencia` (explicit query parameter or `Reloj.ahora()`) without persisting alerts or escalations.
+   - Persisting SLA breaches (`tiempo_excedido`), escalations (`escalamiento`), and saturation (`saturacion`) independently of incoming events is handled by `ejecutar_evaluacion_temporal` (`src/urgencia/aplicacion/evaluacion_temporal.py`) using the injectable `Reloj` port (`ahora_operativo`), which will be scheduled periodically by `HU-09`.
+
+### Time-Source Matrix (`RT-06`)
+
+| Rule / Operation | Time Source | Notes |
+|---|---|---|
+| Episode state transitions & monotonicity (`llegada`, `triage`, `inicio_atencion`, `alta`, `hospitalizacion`) | Event time (`fecha_hora`) | Validated against `paciente.ultimo_evento_en` |
+| `sistema.reloj_de_dominio` | Event time (`fecha_hora`) | Monotonic high-water mark of accepted events |
+| Operational SLA breaches (`tiempo_excedido`), escalations (`escalamiento`), and C3 `saturacion` | Operational time (`Reloj.ahora()` / `ahora_operativo`) | Evaluated via `ejecutar_evaluacion_temporal` without requiring new events |
+| Read-only queue projection (`GET /cola`) | Explicit `referencia` or `Reloj.ahora()` | No DB writes on `GET` |
+| Operational metadata (`recibido_en`, `en_curso_desde`) & retry scheduling | Operational time (`Reloj.ahora()`) | Injectable `RelojFijo` in tests |
 2. **Box Assignment Trigger & Recovery (`D7`/`D9` vs `HU-05-02`/`HU-05-04B`)**:
    - `architecture.md` (D7, P1, P3) defines `POST /asignaciones-box` as an explicit manual command without automatic background retry.
    - `user-stories.md` defines automatic box orchestration and automatic recovery/reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses.
