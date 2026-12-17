@@ -1,0 +1,129 @@
+# Development Guide
+
+This guide provides setup, configuration, execution, and testing instructions for the **Emergency Triage & Bed Assignment Service** (`urgencia`) and its **Simulated Bed System** (`simulador_camas`).
+
+## Prerequisites
+
+- **Python 3.12**
+- **pip** (or `uv` / virtual environment tooling)
+- **Git**
+- **OpenSpec CLI** (optional, for spec-driven workflow): Node.js `20.19.0+` and `@fission-ai/openspec`
+
+## 1. Environment Setup
+
+Create and activate a virtual environment, then install the project in editable mode with development dependencies:
+
+```bash
+python -m venv .venv
+# Linux/macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+
+pip install -e ".[dev]"
+```
+
+> [!NOTE]
+> Core runtime dependencies (`fastapi`, `pydantic`, `uvicorn`, `httpx`, `pydantic-settings`, `pytest`) are standard; `ruff` is used for linting and formatting.
+
+## 2. Environment Configuration
+
+Copy `.env.example` to `.env` and adjust values as needed. All settings are validated at startup via `pydantic-settings`.
+
+### Emergency Service (`urgencia`) Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `URGENCIA_BD` | `data/urgencia.db` | Path to the SQLite database file |
+| `URL_CAMAS` | `http://localhost:8001` | Base URL of the Simulated Bed System |
+| `CAMAS_TIMEOUT_SEG` | `3` | Maximum wait time per bed-system HTTP attempt (R5) |
+| `CAMAS_REINTENTOS_MAX` | `2` | Maximum retries after initial attempt (R5) |
+| `RUTA_TIEMPOS_OBJETIVO` | `05_urgencia/tiempos_objetivo.json` | Target wait-time configuration by category (R2) |
+| `SATURACION_UMBRAL_C3` | `5` | Minimum effective C3 waiting count for saturation alert (R7) |
+| `SATURACION_VENTANA_MIN` | `60` | Rolling cooldown window in minutes for saturation alerts (R7) |
+
+### Bed Simulator (`simulador_camas`) Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `SEMILLA` | *(unset)* | Optional random seed for reproducible failure/latency sequences |
+| `MODO_RAPIDO` | `false` | When `true`, divides simulated latencies by 10 for fast testing |
+| `CANTIDAD_BOXES` | `8` | Size of the rotating box pool |
+| `PROB_FALLO` | `0.2` | Probability of HTTP 503 response (1 in 5) |
+| `LATENCIA_MAX_SEG` | `6` | Maximum simulated response latency in seconds |
+
+## 3. Database Initialization
+
+No external database server or ORM migration tool is required. SQLite (`sqlite3` with WAL mode) automatically applies versioned SQL migrations from `src/urgencia/infraestructura/persistencia/migraciones/` on application startup, tracked via `PRAGMA user_version`.
+
+## 4. Running the Services
+
+### Start the Simulated Bed System (port 8001)
+
+```bash
+python -m simulador_camas
+```
+
+For fast local testing with a deterministic seed:
+
+```bash
+# PowerShell
+$env:SEMILLA="42"; $env:MODO_RAPIDO="true"; python -m simulador_camas
+
+# Bash
+SEMILLA=42 MODO_RAPIDO=true python -m simulador_camas
+```
+
+### Start the Emergency Triage Service (port 8000)
+
+```bash
+python -m urgencia servir
+```
+
+OpenAPI interactive documentation is available at `http://localhost:8000/docs`.
+
+## 5. CLI Usage
+
+The CLI (`src/urgencia/cli.py`) shares the same application use cases as the REST API:
+
+```bash
+# Load a JSONL dataset into the SQLite database
+python -m urgencia cargar 05_urgencia/eventos.jsonl
+
+# Display the prioritized queue at a reference timestamp
+python -m urgencia cola --referencia 2026-12-16T11:05
+```
+
+## 6. Testing & Verification
+
+### Run All Automated Tests
+
+```bash
+pytest
+```
+
+### Run by Test Layer
+
+```bash
+pytest tests/unitarios/          # Pure domain rules (no DB, no network)
+pytest tests/integracion/        # HTTP contract + SQLite transactions
+pytest tests/conector/           # Bed connector timeouts, retries, idempotency
+pytest tests/simulador/          # Bed simulator contract & fault injection
+pytest tests/extremo_a_extremo/  # CA1–CA6, full dataset, and out-of-order events
+```
+
+### Coverage & Linting
+
+```bash
+pytest --cov=src --cov-report=term-missing
+ruff check .
+ruff format --check .
+```
+
+### Reference Dataset Verification
+
+Run the verification script to contrast full dataset processing against `05_urgencia/ejemplos_aceptacion.json`:
+
+```bash
+python scripts/verificar_ejemplos.py
+```

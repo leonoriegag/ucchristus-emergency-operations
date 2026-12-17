@@ -1,0 +1,721 @@
+openapi: 3.0.0
+info:
+  title: Emergency Triage & Bed Assignment API
+  description: |
+    REST API for the Emergency Triage Service (`urgencia`) and the Simulated Bed System (`simulador_camas`).
+
+    ## Features
+    - Idempotent event ingestion (`llegada`, `triage`, `inicio_atencion`, `alta`, `hospitalizacion`)
+    - Deterministic queue prioritization (R2, R3) and wait-time escalation (R4)
+    - SLA breach, escalation, and C3 saturation alerting (R7)
+    - Resilient bed/box assignment with 3s timeout, up to 2 retries, and idempotency keys (R5, R6)
+    - Full append-only state-change audit log and operational metrics
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8000
+    description: Emergency Triage Service (local development)
+  - url: http://localhost:8001
+    description: Simulated Bed System (local development)
+
+tags:
+  - name: Events
+    description: Emergency event ingestion and batch loading
+  - name: Queue
+    description: Prioritized waiting queue queries
+  - name: Patients
+    description: Patient and episode status queries
+  - name: Alerts
+    description: Operational and clinical alerts
+  - name: Audit
+    description: State-change audit log
+  - name: Box Assignments
+    description: Resilient box assignment orchestration
+  - name: Observability
+    description: Metrics and health checks
+  - name: Bed Simulator
+    description: Simulated Bed System contract (port 8001)
+
+paths:
+  /eventos:
+    post:
+      summary: Ingest a single emergency event
+      description: Processes one event transactionally, enforcing idempotency by `event_id` and state-machine transitions (R1, CA3, CA4).
+      tags:
+        - Events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventoInput'
+      responses:
+        '201':
+          description: Event accepted and applied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventoAceptadoResponse'
+        '200':
+          description: Duplicate event_id with identical payload (no side effects)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventoDuplicadoResponse'
+        '400':
+          description: Malformed JSON or missing required identifiers (`event_id`, `paciente_id`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Event rejected (invalid transition, invalid payload, non-monotonic timestamp, or inconsistent duplicate)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventoRechazadoResponse'
+
+  /eventos/lote:
+    post:
+      summary: Ingest a batch of events
+      description: Processes a list of events in order, each in its own transaction. Invalid events are reported without halting the batch.
+      tags:
+        - Events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - eventos
+              properties:
+                eventos:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/EventoInput'
+      responses:
+        '200':
+          description: Batch processing summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoteResponse'
+
+  /cola:
+    get:
+      summary: Get prioritized waiting queue
+      description: Returns patients currently in `EN_COLA`, ordered by effective category, longest wait time since triage, and `paciente_id` tie-breaker (R3, CA1, CA2).
+      tags:
+        - Queue
+      parameters:
+        - in: query
+          name: referencia
+          required: false
+          schema:
+            type: string
+            example: '2026-12-16T11:05'
+          description: Reference domain timestamp (`YYYY-MM-DDTHH:MM`). Defaults to `max(wall_clock, reloj_de_dominio)`.
+      responses:
+        '200':
+          description: Prioritized waiting queue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ColaResponse'
+        '422':
+          description: Reference timestamp is earlier than `reloj_de_dominio` (`referencia_pasada`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /alertas:
+    get:
+      summary: List emitted alerts
+      tags:
+        - Alerts
+      parameters:
+        - in: query
+          name: tipo
+          schema:
+            type: string
+            enum: [tiempo_excedido, saturacion, pendiente_de_box, inconsistencia_camas]
+        - in: query
+          name: paciente_id
+          schema:
+            type: string
+        - in: query
+          name: desde
+          schema:
+            type: string
+        - in: query
+          name: hasta
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: List of alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  alertas:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AlertaItem'
+
+  /pacientes/{paciente_id}:
+    get:
+      summary: Get patient episode status and box assignment summary
+      tags:
+        - Patients
+      parameters:
+        - in: path
+          name: paciente_id
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: referencia
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Patient episode details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PacienteDetalleResponse'
+        '404':
+          description: Patient not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /registro:
+    get:
+      summary: Query state-change audit log
+      tags:
+        - Audit
+      parameters:
+        - in: query
+          name: paciente_id
+          schema:
+            type: string
+        - in: query
+          name: tipo
+          schema:
+            type: string
+            enum: [transicion, escalamiento, box]
+        - in: query
+          name: desde
+          schema:
+            type: string
+        - in: query
+          name: hasta
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - in: query
+          name: cursor
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: State-change audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CambioEstadoItem'
+                  next_cursor:
+                    type: integer
+                    nullable: true
+
+  /asignaciones-box:
+    post:
+      summary: Request box assignment from the bed system
+      description: Assigns a box to the specified `paciente_id` or to the highest-priority eligible patient in `EN_COLA` (R5, R6, CA5, CA6).
+      tags:
+        - Box Assignments
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paciente_id:
+                  type: string
+                  nullable: true
+      responses:
+        '201':
+          description: Box assigned successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsignacionBoxResponse'
+        '200':
+          description: Patient marked `pendiente_de_box` after retries exhausted or already had a box assigned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsignacionBoxResponse'
+        '409':
+          description: No eligible patient in queue or target patient is not in `EN_COLA`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Box assignment already in progress (`EN_CURSO`) for target patient
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /metricas:
+    get:
+      summary: Get operational metrics computed from persisted tables
+      tags:
+        - Observability
+      responses:
+        '200':
+          description: Aggregated metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricasResponse'
+
+  /salud:
+    get:
+      summary: Service health check
+      tags:
+        - Observability
+      responses:
+        '200':
+          description: Service health, SQLite schema version, and last bed-system contact status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estado:
+                    type: string
+                    example: ok
+                  version_esquema:
+                    type: integer
+                  ultimo_contacto_camas:
+                    type: object
+                    nullable: true
+
+  /asignar:
+    post:
+      summary: Assign a box (Bed Simulator contract)
+      description: Simulated Bed System endpoint (`http://localhost:8001/asignar`). Latency 0–6s, HTTP 503 ~20%, idempotent by `clave`.
+      tags:
+        - Bed Simulator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - paciente_id
+                - clave
+              properties:
+                paciente_id:
+                  type: string
+                  example: PAC-201
+                clave:
+                  type: string
+                  example: box:PAC-201:EV-0005
+      responses:
+        '200':
+          description: Box assigned or existing assignment returned for known `clave`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paciente_id:
+                    type: string
+                  box:
+                    type: string
+                    example: BOX-3
+        '503':
+          description: Simulated transient bed system failure
+
+  /estado:
+    get:
+      summary: List box assignments made by the simulator (Bed Simulator contract)
+      tags:
+        - Bed Simulator
+      responses:
+        '200':
+          description: Current simulator assignment table
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  asignaciones:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        clave:
+                          type: string
+                        paciente_id:
+                          type: string
+                        box:
+                          type: string
+
+  /control:
+    post:
+      summary: Configure deterministic faults/latency for automated tests (Bed Simulator)
+      tags:
+        - Bed Simulator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fallos_consecutivos:
+                  type: integer
+                  minimum: 0
+                retardo_seg:
+                  type: number
+                  minimum: 0
+      responses:
+        '200':
+          description: Simulator control state updated
+
+components:
+  schemas:
+    EventoInput:
+      type: object
+      required:
+        - event_id
+        - paciente_id
+        - tipo
+        - fecha_hora
+      properties:
+        event_id:
+          type: string
+          example: EV-0001
+        paciente_id:
+          type: string
+          example: PAC-101
+        tipo:
+          type: string
+          enum: [llegada, triage, inicio_atencion, alta, hospitalizacion]
+        fecha_hora:
+          type: string
+          example: '2026-12-16T10:00'
+        categoria:
+          type: integer
+          minimum: 1
+          maximum: 5
+          nullable: true
+        box:
+          type: string
+          nullable: true
+
+    EventoAceptadoResponse:
+      type: object
+      properties:
+        resultado:
+          type: string
+          example: aceptado
+        event_id:
+          type: string
+        paciente_id:
+          type: string
+        episodio:
+          type: integer
+        estado:
+          type: string
+        alertas_generadas:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertaItem'
+
+    EventoDuplicadoResponse:
+      type: object
+      properties:
+        resultado:
+          type: string
+          example: duplicado
+        event_id:
+          type: string
+        paciente_id:
+          type: string
+
+    EventoRechazadoResponse:
+      type: object
+      properties:
+        resultado:
+          type: string
+          example: rechazado
+        event_id:
+          type: string
+        paciente_id:
+          type: string
+        motivo_codigo:
+          type: string
+          example: paciente_desconocido
+        motivo:
+          type: string
+
+    LoteResponse:
+      type: object
+      properties:
+        recibidos:
+          type: integer
+        aceptados:
+          type: integer
+        duplicados:
+          type: integer
+        rechazados:
+          type: array
+          items:
+            $ref: '#/components/schemas/EventoRechazadoResponse'
+        alertas_generadas:
+          type: integer
+
+    ColaItem:
+      type: object
+      properties:
+        posicion:
+          type: integer
+        paciente_id:
+          type: string
+        categoria:
+          type: integer
+        categoria_efectiva:
+          type: integer
+        escalada:
+          type: boolean
+        motivo:
+          type: string
+          nullable: true
+        triage_en:
+          type: string
+        espera_min:
+          type: integer
+        tiempo_objetivo_min:
+          type: integer
+        excedido:
+          type: boolean
+        exceso_min:
+          type: integer
+        estado_box:
+          type: string
+          enum: [SIN_ASIGNAR, PENDIENTE_DE_BOX, BOX_ASIGNADO]
+        box:
+          type: string
+          nullable: true
+
+    ColaResponse:
+      type: object
+      properties:
+        referencia:
+          type: string
+        total:
+          type: integer
+        cola:
+          type: array
+          items:
+            $ref: '#/components/schemas/ColaItem'
+
+    AlertaItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        tipo:
+          type: string
+          enum: [tiempo_excedido, saturacion, pendiente_de_box, inconsistencia_camas]
+        emitida_en:
+          type: string
+        desde_en:
+          type: string
+        paciente_id:
+          type: string
+          nullable: true
+        episodio:
+          type: integer
+          nullable: true
+        datos:
+          type: object
+
+    PacienteDetalleResponse:
+      type: object
+      properties:
+        paciente_id:
+          type: string
+        episodio:
+          type: integer
+        estado:
+          type: string
+        categoria:
+          type: integer
+          nullable: true
+        categoria_efectiva:
+          type: integer
+          nullable: true
+        escalada:
+          type: boolean
+        estado_box:
+          type: string
+        box:
+          type: string
+          nullable: true
+        intentos_asignacion:
+          type: integer
+
+    CambioEstadoItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        paciente_id:
+          type: string
+        episodio:
+          type: integer
+        tipo:
+          type: string
+        desde:
+          type: string
+        hasta:
+          type: string
+        ocurrido_en:
+          type: string
+        registrado_en:
+          type: string
+        causa_tipo:
+          type: string
+        causa_id:
+          type: string
+        detalle:
+          type: object
+
+    AsignacionBoxResponse:
+      type: object
+      properties:
+        estado:
+          type: string
+          enum: [asignado, pendiente_de_box]
+        paciente_id:
+          type: string
+        clave:
+          type: string
+        box:
+          type: string
+          nullable: true
+        intentos:
+          type: integer
+        ultimo_error:
+          type: string
+          nullable: true
+
+    MetricasResponse:
+      type: object
+      properties:
+        eventos:
+          type: object
+          properties:
+            recibidos:
+              type: integer
+            aceptados:
+              type: integer
+            duplicados_ignorados:
+              type: integer
+            rechazados:
+              type: integer
+        cola:
+          type: object
+          properties:
+            total:
+              type: integer
+            por_categoria_efectiva:
+              type: object
+            excedidos:
+              type: integer
+            escalados:
+              type: integer
+            pendientes_de_box:
+              type: integer
+        asignaciones:
+          type: object
+          properties:
+            comandos:
+              type: integer
+            asignadas:
+              type: integer
+            pendientes:
+              type: integer
+            intentos:
+              type: integer
+            reintentos:
+              type: integer
+            timeouts:
+              type: integer
+            errores_503:
+              type: integer
+            otros_errores:
+              type: integer
+            latencia_media_ms:
+              type: number
+            latencia_maxima_ms:
+              type: number
+        alertas:
+          type: object
+          properties:
+            por_tipo:
+              type: object
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - codigo
+            - mensaje
+          properties:
+            codigo:
+              type: string
+            mensaje:
+              type: string
+            detalles:
+              type: object
