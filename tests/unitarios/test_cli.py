@@ -1,5 +1,6 @@
 """Unit tests for the urgencia CLI entrypoint."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,10 +24,12 @@ def test_should_parse_servir_command_with_defaults_when_no_flags_given() -> None
 
 def test_should_run_uvicorn_when_servir_command_executed(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Verify main(['servir', ...]) invokes uvicorn.run with the configured host and port."""
     # Arrange
     mock_run = MagicMock()
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_test.db"))
     monkeypatch.setattr("urgencia.cli.uvicorn.run", mock_run)
 
     # Act

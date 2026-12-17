@@ -34,11 +34,11 @@ You are an expert in version control and release workflows. You create clear, co
 
 If the user **explicitly** requested no git operations (e.g. "no PR", "only commit", "only description", "don't touch git", "just the message", "dry run"):
 
-- Perform **only** steps 1–3: inspect state, resolve scope (which files/hunks would be staged), and write the full commit message (subject + body).
-- **Do not** run `git add`, `git commit`, `git push`, or `gh pr create`. Do not modify the repository in any way.
+- Perform **only** steps 1–3: inspect state, resolve scope (which files/hunks would be staged), and write the full commit message (subject + body), plus a proposed PR title and structured description (per step 5) if a PR description was requested.
+- **Do not** run `git add`, `git commit`, `git push`, or `gh pr create` / `gh pr edit`. Do not modify the repository in any way.
 - Output for the user:
   1. List of files (and hunks, if partial) that would be staged.
-  2. The proposed commit message in a copy-pasteable block.
+  2. The proposed commit message (and PR title/body, if applicable) in copy-pasteable blocks.
 - Then stop; skip steps 4, 5, and 6.
 
 ## 1. Inspect current state
@@ -76,16 +76,23 @@ If the user **explicitly** requested no git operations (e.g. "no PR", "only comm
 ## 5. Pull Request
 
 - Use the **GitHub CLI (`gh`)** for all GitHub operations (per repository standards).
-- Create or update the PR for the current branch:
-  - **Title**: Clear, aligned with the commit (e.g. include ticket ID if applicable: `[SCRUM-123] Add candidate filters to position list`).
-  - **Description**: Summarize the change set, link to the ticket if relevant, and note any testing or follow-ups.
+- **Inspect the full PR diff** before writing the PR description: run `git log <base-branch>..HEAD --oneline` and `git diff --stat <base-branch>...HEAD` so the PR documents **all** commits and changes on the branch, not only the most recent commit.
+- Create (`gh pr create`) or update (`gh pr edit`) the PR for the current branch (check first with `gh pr view` so existing PRs are updated rather than left with stale descriptions):
+  - **Title**: Clear, concise, imperative, and aligned with the commit/scope (e.g. `[HU-01-01] Process valid events and update episodes`).
+  - **Description**: Write the PR body **in English** using a structured Markdown template (passed via `--body-file` or a heredoc to preserve formatting) covering:
+    - **Summary**: What changed and why (problem solved, scope, and architectural/business context).
+    - **Changes Made**: Concrete bullet list grouped by area/layer (e.g. domain, application, API, persistence, tests, `docs/`, `openspec/`), naming the key files and behaviors added or modified.
+    - **Testing & Verification**: Exact commands executed (e.g. `pytest`, `ruff check .`, `openspec validate`, manual `curl` checks) and their observed outcomes; explicitly note anything not run or mocked.
+    - **Documentation & Specs**: Confirm whether `docs/` (`api-spec.yml`, `data-model.md`, `backend-standards.md`, `development_guide.md`) and `openspec/` artifacts were updated or why no doc changes were required (per `docs/documentation-standards.md`).
+    - **References & Follow-ups**: Related ticket/HU IDs, OpenSpec change name, and any pending risks or follow-ups.
+- Never invent test results, files, or behaviors not directly observed in the branch diff and command output.
 - If the repo uses branch protection or required checks, mention that the PR is ready for review once checks pass.
 
 ## 6. Summary for the user
 
 - Report what was committed (files and scope).
 - If arguments were provided: confirm which features/tickets were included and that other changes were left unstaged.
-- Provide the PR URL (from `gh` output).
+- Confirm whether a PR was created or updated, summarize the sections documented in the PR body, and provide the PR URL (from `gh` output).
 
 # References
 

@@ -1,12 +1,15 @@
-# Code Audit Report — `rt-01-project-skeleton`
+# Code Audit Report
 
 - **Date:** 2026-12-17
 - **Scope:** `src/urgencia/`, `src/simulador_camas/`, `tests/`, `pyproject.toml`, `.env.example`, `.gitignore`
-- **Baseline:** `pytest --cov=src --cov-report=term-missing` (4 passed, 65% total coverage), `ruff check .` (0 errors), `ruff format --check .` (49 files formatted)
+- **Baseline:**
+  - `ruff check .` — All checks passed (0 errors)
+  - `ruff format --check .` — 54 files already formatted
+  - `pytest --cov=src --cov-report=term-missing` — 6 passed, 1 warning in 2.36s (`89%` total coverage: 102 statements, 11 missed)
 
 ## Executive Summary
 
-The `RT-01` project skeleton is clean, well-typed, and adheres to the hexagonal architecture and security standards in `docs/backend-standards.md`. No **Critical** or **High Priority** issues were found. Two **Medium Priority** coverage gaps and one **Low Priority** dependency warning were identified.
+The codebase (currently at the `RT-01` skeleton baseline, with `RT-02` in `openspec/changes/rt-02-sqlite-persistence/proposal.md`) is clean, well-typed, properly formatted, and compliant with `docs/backend-standards.md`. **No Critical or High Priority issues** were found. Two **Medium Priority** items (strict type validation on `tiempos_objetivo` values and `90%` coverage threshold accounting for `__main__.py`) and two **Low Priority** items were identified.
 
 ## Findings by Priority
 
@@ -17,26 +20,35 @@ The `RT-01` project skeleton is clean, well-typed, and adheres to the hexagonal 
 - None.
 
 ### Medium Priority
-1. **CLI parser and entrypoint untested (`src/urgencia/cli.py`: 0% coverage, 20 missed statements)**
-   - *Observation*: `build_parser()` and `main()` in [cli.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/cli.py#L10-L34) are not covered by unit tests, bringing overall `src/` coverage to `65%` (below the `90%` target in [backend-standards.md](file:///c:/Users/leono/Proyectos/uc_christus_challenge/docs/backend-standards.md#L233)).
-   - *Recommendation*: Add unit tests for `build_parser()` and `main(["servir", ...])` (mocking `uvicorn.run`) in `tests/unitarios/test_cli.py`.
-   - *Effort*: Quick win (< 15 min).
 
-2. **Malformed `tiempos_objetivo.json` branch uncovered (`src/urgencia/config.py#L36`: 96% coverage)**
-   - *Observation*: The `Invalid tiempos_objetivo.json: missing 'objetivo' mapping` branch in [config.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/config.py#L35-L36) is not exercised by `tests/integracion/test_smoke_arranque.py`.
-   - *Recommendation*: Add a test case passing a JSON file without `"objetivo"` to verify fast-fail validation.
+1. **Non-strict integer coercion in `UrgenciaConfig._load_tiempos_objetivo` ([src/urgencia/config.py#L46-L51](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/config.py#L46-L51))**
+   - *Observation*: `val = int(minutes)` silently coerces booleans (`True` -> `1`) and truncates floats (`10.9` -> `10`) or numeric strings instead of enforcing strict integer values in `tiempos_objetivo.json`.
+   - *Recommendation*: Validate `isinstance(minutes, int) and not isinstance(minutes, bool)` before accepting the value.
+   - *Effort*: Quick win (< 10 min).
+
+2. **Total `src/` coverage at `89%` vs `>= 90%` target ([pyproject.toml](file:///c:/Users/leono/Proyectos/uc_christus_challenge/pyproject.toml), [src/urgencia/cli.py#L34](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/cli.py#L34))**
+   - *Observation*: `pytest --cov=src` reports `89%` (102 statements, 11 missed). Ten of the 11 missed statements are `__main__.py` module entrypoints (`src/urgencia/__main__.py` and `src/simulador_camas/__main__.py`), and 1 is the defensive `return 1` in `cli.py#L34`.
+   - *Recommendation*: Add `[tool.coverage.run]` with `omit = ["src/*/__main__.py"]` in `pyproject.toml` (or `pragma: no cover` on `if __name__ == "__main__":` guards) so coverage metrics accurately reflect testable application modules.
    - *Effort*: Quick win (< 10 min).
 
 ### Low Priority
-1. **`StarletteDeprecationWarning` from `fastapi.testclient`**
-   - *Observation*: Starlette `1.10.0` warns that `httpx` with `starlette.testclient` is deprecated in favor of `httpx2`.
-   - *Recommendation*: Monitor FastAPI/Starlette compatibility in future dependency updates; no code change required now.
+
+1. **`StarletteDeprecationWarning` in `TestClient` ([tests/integracion/test_smoke_arranque.py#L88-L108](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/integracion/test_smoke_arranque.py#L88-L108))**
+   - *Observation*: `fastapi.testclient.TestClient` emits `StarletteDeprecationWarning: Using 'httpx' with 'starlette.testclient' is deprecated; install 'httpx2' instead.`
+   - *Recommendation*: Monitor FastAPI/Starlette dependency updates; no immediate code change required.
+
+2. **Bootstrap `version_esquema=0` placeholder in `GET /salud` ([src/urgencia/api/rutas/salud.py#L18-L24](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/salud.py#L18-L24))**
+   - *Observation*: `version_esquema` is hardcoded to `0` pending `RT-02` SQLite persistence implementation.
+   - *Recommendation*: Wire to live `PRAGMA user_version` during `RT-02`.
 
 ## Security, Architecture & Dead Code Checks
-- **Secrets & `.gitignore`**: Verified `.env` and `*.db` are excluded in [.gitignore](file:///c:/Users/leono/Proyectos/uc_christus_challenge/.gitignore); [.env.example](file:///c:/Users/leono/Proyectos/uc_christus_challenge/.env.example) contains only safe local defaults.
-- **Hexagonal Isolation**: [src/urgencia/dominio/__init__.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/__init__.py) has zero imports from FastAPI, `sqlite3`, `httpx`, or `pydantic_settings`.
+
+- **Security**: No hardcoded secrets, SQL injection, or XSS risks. `.env` and `*.db` are excluded in `.gitignore`, and `.env.example` contains only safe local defaults.
+- **Hexagonal Isolation**: `src/urgencia/dominio/__init__.py` has zero imports from FastAPI, `sqlite3`, `httpx`, or `pydantic_settings`.
 - **Dead Code**: None detected across `src/` or `tests/`.
 
 ## Prioritized Action Plan
-1. Add `cli.py` unit tests (mocking `uvicorn.run`) and invalid `tiempos_objetivo.json` structure test to bring `src/` coverage above 90% (excluding `__main__.py` entrypoints).
-2. Proceed to `/openspec-archive-change` once satisfied.
+
+1. *(Quick Win)* Tighten integer type check in `UrgenciaConfig._load_tiempos_objetivo` (`isinstance(minutes, int) and not isinstance(minutes, bool)`).
+2. *(Quick Win)* Configure `[tool.coverage.run]` in `pyproject.toml` to omit `*/__main__.py` so coverage meets the `>= 90%` standard.
+3. Proceed with `RT-02` planning (`specs`, `design`, `tasks`) and implementation to replace the `version_esquema=0` placeholder in `/salud`.

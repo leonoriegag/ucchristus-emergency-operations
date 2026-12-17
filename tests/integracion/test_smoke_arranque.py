@@ -85,15 +85,15 @@ def test_should_reject_invalid_settings_when_constraints_fail(tmp_path: Path) ->
         UrgenciaConfig(_env_file=None, RUTA_TIEMPOS_OBJETIVO=negative)
 
 
-def test_should_return_ok_when_calling_salud_endpoint() -> None:
-    """Verify urgencia FastAPI app boots and responds 200 on GET /salud."""
+def test_should_return_ok_when_calling_salud_endpoint(tmp_path: Path) -> None:
+    """Verify urgencia FastAPI app boots, migrates DB, and responds 200 on GET /salud."""
     from fastapi.testclient import TestClient
 
     from urgencia.api.app import create_app
     from urgencia.config import UrgenciaConfig
 
     # Arrange
-    app = create_app(UrgenciaConfig(_env_file=None))
+    app = create_app(UrgenciaConfig(_env_file=None, URGENCIA_BD=tmp_path / "smoke.db"))
     client = TestClient(app)
 
     # Act
@@ -103,7 +103,7 @@ def test_should_return_ok_when_calling_salud_endpoint() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "estado": "ok",
-        "version_esquema": 0,
+        "version_esquema": 1,
         "ultimo_contacto_camas": None,
     }
 
