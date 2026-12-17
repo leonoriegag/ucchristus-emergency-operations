@@ -31,7 +31,7 @@ Append-only audit log of every event received (one row per reception). Source of
 **Fields:**
 - `id`: INTEGER (Primary Key, auto-increment arrival sequence)
 - `event_id`: TEXT (Event identifier from payload)
-- `paciente_id`: TEXT (Patient identifier)
+- `paciente_id`: TEXT (Nullable; patient identifier, kept without a DB-level FK so rejected/unparseable events can be audited append-only)
 - `episodio`: INTEGER (Nullable; populated when the event is accepted into an episode)
 - `tipo`: TEXT (Event type: `llegada`, `triage`, `inicio_atencion`, `alta`, `hospitalizacion`)
 - `fecha_hora`: TEXT (Domain timestamp `YYYY-MM-DDTHH:MM`)
@@ -172,7 +172,7 @@ erDiagram
     evento_recibido {
         INTEGER id PK
         TEXT event_id
-        TEXT paciente_id FK
+        TEXT paciente_id
         INTEGER episodio
         TEXT tipo
         TEXT fecha_hora
@@ -232,7 +232,7 @@ erDiagram
         TEXT reloj_de_dominio
     }
 
-    paciente ||--o{ evento_recibido : "receives"
+    paciente |o--o{ evento_recibido : "correlates (optional)"
     paciente ||--o{ cambio_estado : "logs"
     paciente ||--o{ alerta : "triggers (optional)"
     paciente ||--o| asignacion_box : "requests"
