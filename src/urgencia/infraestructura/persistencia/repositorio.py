@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from urgencia.dominio.modelos import (
     AlertaDominio,
+    CambioEstadoDominio,
     EpisodioPaciente,
     EstadoBox,
     EstadoEpisodio,
@@ -69,6 +70,18 @@ class RepositorioSQLite:
     def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
         """Persist escalations and alerts atomically and idempotently."""
         self._ejecutar_escritura(lambda conn: self._write_evaluacion_temporal(conn, resultado))
+
+    def guardar_episodio(
+        self,
+        episodio: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None = None,
+    ) -> None:
+        """Upsert patient episode snapshot and append optional state-change audit row."""
+        self._ejecutar_escritura(lambda conn: self._write_episodio(conn, episodio, cambio))
+
+    def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
+        """Append an immutable state-change audit row to cambio_estado."""
+        self._ejecutar_escritura(lambda conn: self._insert_cambio_estado(conn, cambio))
 
     def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:
@@ -141,35 +154,95 @@ class RepositorioSQLite:
                 (ep.escalada_a, ep.paciente_id, ep.episodio),
             )
         for cambio in resultado.cambios_escalamiento:
-            detalle = (
-                json.dumps({"motivo": cambio.detalle}, ensure_ascii=False)
-                if cambio.detalle
-                else None
-            )
-            conn.execute(
-                """
-                INSERT INTO cambio_estado (
-                    paciente_id, episodio, tipo, desde, hasta,
-                    ocurrido_en, registrado_en, causa_tipo, causa_id, detalle_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    cambio.paciente_id,
-                    cambio.episodio,
-                    cambio.tipo,
-                    cambio.desde,
-                    cambio.hasta,
-                    cambio.ocurrido_en.strftime("%Y-%m-%dT%H:%M"),
-                    cambio.registrado_en.strftime("%Y-%m-%dT%H:%M"),
-                    cambio.causa_tipo,
-                    cambio.causa_id,
-                    detalle,
-                ),
-            )
+            RepositorioSQLite._insert_cambio_estado(conn, cambio)
         for alerta in resultado.alertas_tiempo_excedido:
             RepositorioSQLite._insert_alerta(conn, alerta)
         if resultado.alerta_saturacion is not None:
             RepositorioSQLite._insert_alerta(conn, resultado.alerta_saturacion)
+
+    @staticmethod
+    def _write_episodio(
+        conn: sqlite3.Connection,
+        ep: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None,
+    ) -> None:
+        def _fmt(dt: datetime | None) -> str | None:
+            return dt.strftime("%Y-%m-%dT%H:%M") if dt is not None else None
+
+        conn.execute(
+            """
+            INSERT INTO paciente (
+                paciente_id, episodio, estado, categoria, llegada_en, triage_en,
+                triage_event_id, atencion_en, box_evento, cierre_en, tipo_cierre,
+                escalada_a, ultimo_evento_en, estado_box, box
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(paciente_id) DO UPDATE SET
+                episodio = excluded.episodio,
+                estado = excluded.estado,
+                categoria = excluded.categoria,
+                llegada_en = excluded.llegada_en,
+                triage_en = excluded.triage_en,
+                triage_event_id = excluded.triage_event_id,
+                atencion_en = excluded.atencion_en,
+                box_evento = excluded.box_evento,
+                cierre_en = excluded.cierre_en,
+                tipo_cierre = excluded.tipo_cierre,
+                escalada_a = excluded.escalada_a,
+                ultimo_evento_en = excluded.ultimo_evento_en,
+                estado_box = excluded.estado_box,
+                box = excluded.box;
+            """,
+            (
+                ep.paciente_id,
+                ep.episodio,
+                ep.estado.value,
+                ep.categoria,
+                ep.llegada_en.strftime("%Y-%m-%dT%H:%M"),
+                _fmt(ep.triage_en),
+                ep.triage_event_id,
+                _fmt(ep.atencion_en),
+                ep.box_evento,
+                _fmt(ep.cierre_en),
+                ep.tipo_cierre.value if ep.tipo_cierre is not None else None,
+                ep.escalada_a,
+                ep.ultimo_evento_en.strftime("%Y-%m-%dT%H:%M"),
+                ep.estado_box.value,
+                ep.box,
+            ),
+        )
+        if cambio is not None:
+            RepositorioSQLite._insert_cambio_estado(conn, cambio)
+
+    @staticmethod
+    def _insert_cambio_estado(
+        conn: sqlite3.Connection,
+        cambio: CambioEstadoDominio,
+    ) -> None:
+        detalle = (
+            json.dumps({"motivo": cambio.detalle}, ensure_ascii=False)
+            if cambio.detalle
+            else None
+        )
+        conn.execute(
+            """
+            INSERT INTO cambio_estado (
+                paciente_id, episodio, tipo, desde, hasta,
+                ocurrido_en, registrado_en, causa_tipo, causa_id, detalle_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                cambio.paciente_id,
+                cambio.episodio,
+                cambio.tipo,
+                cambio.desde,
+                cambio.hasta,
+                cambio.ocurrido_en.strftime("%Y-%m-%dT%H:%M"),
+                cambio.registrado_en.strftime("%Y-%m-%dT%H:%M"),
+                cambio.causa_tipo,
+                cambio.causa_id,
+                detalle,
+            ),
+        )
 
     @staticmethod
     def _insert_alerta(conn: sqlite3.Connection, alerta: AlertaDominio) -> None:

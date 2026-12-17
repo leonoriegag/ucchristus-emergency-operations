@@ -49,8 +49,13 @@ def test_should_complete_full_episode_lifecycle_when_events_arrive_in_order() ->
     assert r1.episodio_nuevo.estado_box == EstadoBox.SIN_ASIGNAR
     assert r1.episodio_nuevo.llegada_en == t1
     assert r1.cambio_estado is not None
+    assert r1.cambio_estado.episodio == 1
     assert r1.cambio_estado.desde == ""
     assert r1.cambio_estado.hasta == EstadoEpisodio.REGISTRADO
+    assert r1.cambio_estado.ocurrido_en == t1
+    assert r1.cambio_estado.registrado_en == t1
+    assert r1.cambio_estado.causa_tipo == "evento"
+    assert r1.cambio_estado.causa_id == "EV-1"
 
     # Act & Assert: triage -> EN_COLA
     r2 = aplicar_evento(r1.episodio_nuevo, _evento("EV-2", TipoEvento.TRIAGE, t2, categoria=3))
@@ -61,8 +66,13 @@ def test_should_complete_full_episode_lifecycle_when_events_arrive_in_order() ->
     assert r2.episodio_nuevo.triage_en == t2
     assert r2.episodio_nuevo.triage_event_id == "EV-2"
     assert r2.cambio_estado is not None
+    assert r2.cambio_estado.episodio == 1
     assert r2.cambio_estado.desde == EstadoEpisodio.REGISTRADO
     assert r2.cambio_estado.hasta == EstadoEpisodio.EN_COLA
+    assert r2.cambio_estado.ocurrido_en == t2
+    assert r2.cambio_estado.registrado_en == t2
+    assert r2.cambio_estado.causa_tipo == "evento"
+    assert r2.cambio_estado.causa_id == "EV-2"
 
     # Act & Assert: inicio_atencion -> EN_ATENCION
     r3 = aplicar_evento(
