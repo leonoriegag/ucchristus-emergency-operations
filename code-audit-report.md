@@ -1,54 +1,54 @@
 # Code Audit Report
 
 - **Date:** 2026-12-17
-- **Scope:** `src/urgencia/`, `src/simulador_camas/`, `tests/`, `pyproject.toml`, `.env.example`, `.gitignore`
-- **Baseline:**
-  - `ruff check .` — All checks passed (0 errors)
-  - `ruff format --check .` — 54 files already formatted
-  - `pytest --cov=src --cov-report=term-missing` — 6 passed, 1 warning in 2.36s (`89%` total coverage: 102 statements, 11 missed)
+- **Branch:** `feature/rt-03-ports-adapters-doubles-backend`
+- **Scope:** `src/urgencia/`, `src/simulador_camas/`, `tests/` (post-`RT-03` implementation)
+- **Baseline Checks:** `pytest --cov=src/urgencia` (**26 passed**, 0 failed, **95% coverage**), `ruff check .` (**All checks passed**)
+
+---
 
 ## Executive Summary
 
-The codebase (currently at the `RT-01` skeleton baseline, with `RT-02` in `openspec/changes/rt-02-sqlite-persistence/proposal.md`) is clean, well-typed, properly formatted, and compliant with `docs/backend-standards.md`. **No Critical or High Priority issues** were found. Two **Medium Priority** items (strict type validation on `tiempos_objetivo` values and `90%` coverage threshold accounting for `__main__.py`) and two **Low Priority** items were identified.
+The codebase is clean, modular, and strictly adheres to the Hexagonal Architecture boundaries defined in `docs/backend-standards.md` and `openspec/changes/rt-03-ports-adapters-doubles/`. No **Critical** or **High Priority** security, correctness, or concurrency issues were found. Two **Medium Priority** architectural/operational improvements and two **Low Priority** quick wins are documented below.
 
-## Findings by Priority
+---
 
-### Critical
-- None.
+## Critical & High Priority Issues
 
-### High Priority
-- None.
+None found.
+- **SQL Injection:** All queries in `src/urgencia/infraestructura/persistencia/repositorio.py` and `bd.py` use parameterized `?` placeholders.
+- **Domain Isolation:** `src/urgencia/dominio/puertos.py` has zero imports from `fastapi`, `sqlite3`, `httpx`, or wall-clock `datetime.now()`, enforced by AST inspection in `tests/unitarios/test_puertos_y_dobles.py`.
+- **Secrets & Config:** All settings are loaded via `pydantic-settings` in `src/urgencia/config.py` with startup validation.
 
-### Medium Priority
+---
 
-1. **Non-strict integer coercion in `UrgenciaConfig._load_tiempos_objetivo` ([src/urgencia/config.py#L46-L51](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/config.py#L46-L51))**
-   - *Observation*: `val = int(minutes)` silently coerces booleans (`True` -> `1`) and truncates floats (`10.9` -> `10`) or numeric strings instead of enforcing strict integer values in `tiempos_objetivo.json`.
-   - *Recommendation*: Validate `isinstance(minutes, int) and not isinstance(minutes, bool)` before accepting the value.
-   - *Effort*: Quick win (< 10 min).
+## Medium Priority Findings
 
-2. **Total `src/` coverage at `89%` vs `>= 90%` target ([pyproject.toml](file:///c:/Users/leono/Proyectos/uc_christus_challenge/pyproject.toml), [src/urgencia/cli.py#L34](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/cli.py#L34))**
-   - *Observation*: `pytest --cov=src` reports `89%` (102 statements, 11 missed). Ten of the 11 missed statements are `__main__.py` module entrypoints (`src/urgencia/__main__.py` and `src/simulador_camas/__main__.py`), and 1 is the defensive `return 1` in `cli.py#L34`.
-   - *Recommendation*: Add `[tool.coverage.run]` with `omit = ["src/*/__main__.py"]` in `pyproject.toml` (or `pragma: no cover` on `if __name__ == "__main__":` guards) so coverage metrics accurately reflect testable application modules.
-   - *Effort*: Quick win (< 10 min).
+### 1. Per-call `httpx.Client` instantiation in `ConectorCamasHTTP`
+- **Location:** [conector_http.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/camas/conector_http.py#L25-L38)
+- **Observation:** `_build_client()` creates and closes a fresh `httpx.Client` on every `asignar_box` and `consultar_estado` call.
+- **Impact:** Prevents TCP connection reuse across retries (up to 3 attempts in `HU-05-01`). Acceptable for current challenge volume, but suboptimal under repeated retries.
+- **Recommendation (Effort: ~15 min):** Accept an optional shared `httpx.Client` or manage a persistent client instance with an explicit `close()` method wired to FastAPI lifespan in `HU-05`.
 
-### Low Priority
+### 2. Unexercised non-transactional fallback branches in `RepositorioSQLite`
+- **Location:** [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py#L25-L44)
+- **Observation:** Coverage on `repositorio.py` is 89%; lines 25, 33, and 43–44 (nested `ejecutar_en_transaccion` when `_conn` is already open, and standalone `actualizar_reloj_dominio` outside a transaction) are not covered by current tests.
+- **Recommendation (Effort: ~10 min):** Add unit/integration assertions in `tests/integracion/test_repositorio_sqlite.py` covering both branches to reach 100% coverage.
 
-1. **`StarletteDeprecationWarning` in `TestClient` ([tests/integracion/test_smoke_arranque.py#L88-L108](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/integracion/test_smoke_arranque.py#L88-L108))**
-   - *Observation*: `fastapi.testclient.TestClient` emits `StarletteDeprecationWarning: Using 'httpx' with 'starlette.testclient' is deprecated; install 'httpx2' instead.`
-   - *Recommendation*: Monitor FastAPI/Starlette dependency updates; no immediate code change required.
+---
 
-2. **Bootstrap `version_esquema=0` placeholder in `GET /salud` ([src/urgencia/api/rutas/salud.py#L18-L24](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/salud.py#L18-L24))**
-   - *Observation*: `version_esquema` is hardcoded to `0` pending `RT-02` SQLite persistence implementation.
-   - *Recommendation*: Wire to live `PRAGMA user_version` during `RT-02`.
+## Low Priority / Quick Wins
 
-## Security, Architecture & Dead Code Checks
+1. **Remove `# type: ignore[no-untyped-def]` in test stub** ([test_puertos_y_dobles.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/unitarios/test_puertos_y_dobles.py#L72)): Add explicit `Callable[[Repositorio], T]` annotation to `_DummyRepo.ejecutar_en_transaccion`.
+2. **Add explicit non-negative version guard in `aplicar_migraciones`** ([bd.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/bd.py#L99)): Validate `version > 0` before formatting `PRAGMA user_version = {int(version)};` for defense in depth.
 
-- **Security**: No hardcoded secrets, SQL injection, or XSS risks. `.env` and `*.db` are excluded in `.gitignore`, and `.env.example` contains only safe local defaults.
-- **Hexagonal Isolation**: `src/urgencia/dominio/__init__.py` has zero imports from FastAPI, `sqlite3`, `httpx`, or `pydantic_settings`.
-- **Dead Code**: None detected across `src/` or `tests/`.
+---
 
 ## Prioritized Action Plan
 
-1. *(Quick Win)* Tighten integer type check in `UrgenciaConfig._load_tiempos_objetivo` (`isinstance(minutes, int) and not isinstance(minutes, bool)`).
-2. *(Quick Win)* Configure `[tool.coverage.run]` in `pyproject.toml` to omit `*/__main__.py` so coverage meets the `>= 90%` standard.
-3. Proceed with `RT-02` planning (`specs`, `design`, `tasks`) and implementation to replace the `version_esquema=0` placeholder in `/salud`.
+| Priority | Item | Target File | Effort |
+|---|---|---|---|
+| Medium | Reuse `httpx.Client` across retries (when wiring `HU-05`) | `src/urgencia/infraestructura/camas/conector_http.py` | 15 min |
+| Medium | Cover non-tx fallback branches in `RepositorioSQLite` | `tests/integracion/test_repositorio_sqlite.py` | 10 min |
+| Low | Replace `# type: ignore` with typed signature in `_DummyRepo` | `tests/unitarios/test_puertos_y_dobles.py` | 5 min |
+| Low | Add `version > 0` guard in `aplicar_migraciones` | `src/urgencia/infraestructura/persistencia/bd.py` | 5 min |

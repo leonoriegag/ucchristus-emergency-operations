@@ -1,0 +1,176 @@
+"""Unit tests for domain ports, boundary isolation, and substitute adapters."""
+
+import ast
+from datetime import datetime
+from pathlib import Path
+
+from urgencia.dominio.puertos import (
+    AsignacionExterna,
+    ConectorCamas,
+    EstadoIntentoCamas,
+    Reloj,
+    Repositorio,
+    ResultadoAsignacionCamas,
+)
+
+FORBIDDEN_DOMAIN_IMPORTS = {"fastapi", "sqlite3", "httpx"}
+
+
+def test_should_have_zero_forbidden_imports_and_wall_clock_calls_in_dominio() -> None:
+    """Ensure every module under src/urgencia/dominio stays pure."""
+    dominio_dir = Path(__file__).resolve().parents[2] / "src" / "urgencia" / "dominio"
+    py_files = sorted(dominio_dir.rglob("*.py"))
+    assert py_files, "Expected at least one module in src/urgencia/dominio"
+
+    for py_file in py_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root_pkg = alias.name.split(".")[0]
+                    assert root_pkg not in FORBIDDEN_DOMAIN_IMPORTS, (
+                        f"Forbidden import '{alias.name}' in {py_file.name}"
+                    )
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                root_pkg = node.module.split(".")[0]
+                assert root_pkg not in FORBIDDEN_DOMAIN_IMPORTS, (
+                    f"Forbidden import '{node.module}' in {py_file.name}"
+                )
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"now", "utcnow", "today"}
+            ):
+                if (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "datetime"
+                ) or (
+                    isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "datetime"
+                ):
+                    raise AssertionError(
+                        f"Forbidden wall-clock call 'datetime.{node.func.attr}()' in {py_file.name}"
+                    )
+
+
+def test_should_expose_runtime_checkable_port_protocols_and_dtos() -> None:
+    """Verify Repositorio, ConectorCamas, and Reloj protocols and port DTOs exist."""
+    resultado = ResultadoAsignacionCamas(
+        estado=EstadoIntentoCamas.OK,
+        paciente_id="PAC-201",
+        clave="box:PAC-201:EV-001",
+        box="BOX-3",
+        codigo_http=200,
+        latencia_ms=12,
+    )
+    asignacion = AsignacionExterna(
+        clave="box:PAC-201:EV-001",
+        paciente_id="PAC-201",
+        box="BOX-3",
+    )
+
+    assert resultado.estado == EstadoIntentoCamas.OK
+    assert resultado.box == "BOX-3"
+    assert asignacion.paciente_id == "PAC-201"
+    assert isinstance(Repositorio, type)
+    assert isinstance(ConectorCamas, type)
+    assert isinstance(Reloj, type)
+
+
+def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> None:
+    """Confirm structural typing works without inheriting from domain classes."""
+
+    class _DummyClock:
+        def ahora(self) -> datetime:
+            return datetime(2026, 12, 17, 11, 5)
+
+    class _DummyRepo:
+        def ejecutar_en_transaccion(self, fn):  # type: ignore[no-untyped-def]
+            return fn(self)
+
+        def obtener_reloj_dominio(self) -> datetime | None:
+            return None
+
+        def actualizar_reloj_dominio(self, momento: datetime) -> None:
+            _ = momento
+
+    class _DummyCamas:
+        def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
+            return ResultadoAsignacionCamas(
+                estado=EstadoIntentoCamas.OK,
+                paciente_id=paciente_id,
+                clave=clave,
+                box="BOX-1",
+                codigo_http=200,
+                latencia_ms=1,
+            )
+
+        def consultar_estado(self) -> list[AsignacionExterna]:
+            return []
+
+    assert isinstance(_DummyClock(), Reloj)
+    assert isinstance(_DummyRepo(), Repositorio)
+    assert isinstance(_DummyCamas(), ConectorCamas)
+
+
+def test_should_run_use_case_with_substitute_adapters_and_rollback_on_error() -> None:
+    """Verify RelojFijo, RepositorioEnMemoria, and ConectorCamasFalso drive a use case."""
+    from datetime import timedelta
+
+    from tests.dobles import ConectorCamasFalso, RelojFijo, RepositorioEnMemoria
+
+    reloj = RelojFijo(datetime(2026, 12, 17, 11, 5))
+    repo = RepositorioEnMemoria()
+    camas = ConectorCamasFalso(
+        guion=[
+            ResultadoAsignacionCamas(
+                estado=EstadoIntentoCamas.TIMEOUT,
+                paciente_id="PAC-100",
+                clave="box:PAC-100:EV-1",
+                latencia_ms=3000,
+            ),
+            ResultadoAsignacionCamas(
+                estado=EstadoIntentoCamas.OK,
+                paciente_id="PAC-100",
+                clave="box:PAC-100:EV-1",
+                box="BOX-4",
+                codigo_http=200,
+                latencia_ms=25,
+            ),
+        ]
+    )
+
+    assert isinstance(reloj, Reloj)
+    assert isinstance(repo, Repositorio)
+    assert isinstance(camas, ConectorCamas)
+
+    def _sample_use_case(r: Repositorio, c: ConectorCamas, clk: Reloj) -> str:
+        def _commit_clock(tx: Repositorio) -> None:
+            tx.actualizar_reloj_dominio(clk.ahora())
+
+        r.ejecutar_en_transaccion(_commit_clock)
+        first = c.asignar_box("PAC-100", "box:PAC-100:EV-1")
+        if first.estado == EstadoIntentoCamas.TIMEOUT:
+            second = c.asignar_box("PAC-100", "box:PAC-100:EV-1")
+            assert second.box is not None
+            return second.box
+        raise AssertionError("Expected first attempt to time out")
+
+    box = _sample_use_case(repo, camas, reloj)
+    assert box == "BOX-4"
+    assert repo.obtener_reloj_dominio() == datetime(2026, 12, 17, 11, 5)
+
+    reloj.avanzar(timedelta(minutes=5))
+    assert reloj.ahora() == datetime(2026, 12, 17, 11, 10)
+
+    # Atomic rollback in RepositorioEnMemoria
+    try:
+        def _failing_tx(tx: Repositorio) -> None:
+            tx.actualizar_reloj_dominio(datetime(2026, 12, 17, 12, 0))
+            raise RuntimeError("boom")
+
+        repo.ejecutar_en_transaccion(_failing_tx)
+    except RuntimeError:
+        pass
+
+    assert repo.obtener_reloj_dominio() == datetime(2026, 12, 17, 11, 5)
