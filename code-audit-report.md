@@ -1,54 +1,41 @@
 # Code Audit Report
 
 - **Date:** 2026-12-17
-- **Branch:** `feature/rt-03-ports-adapters-doubles-backend`
-- **Scope:** `src/urgencia/`, `src/simulador_camas/`, `tests/` (post-`RT-03` implementation)
-- **Baseline Checks:** `pytest --cov=src/urgencia` (**26 passed**, 0 failed, **95% coverage**), `ruff check .` (**All checks passed**)
+- **Branch:** `feature/rt-04-pure-domain-state-machine-backend`
+- **Scope:** `src/urgencia/dominio/` (`modelos.py`, `estados.py`, `reglas.py`, `evaluacion.py`, `__init__.py`), `tests/unitarios/` (`test_estados_dominio.py`, `test_reglas_y_evaluacion.py`), and baseline repository checks
+- **Baseline Checks:** `pytest --cov=urgencia.dominio --cov-report=term-missing` (**65 passed**, 0 failed, **97% domain coverage**), `ruff check .` (**All checks passed**)
 
 ---
 
 ## Executive Summary
 
-The codebase is clean, modular, and strictly adheres to the Hexagonal Architecture boundaries defined in `docs/backend-standards.md` and `openspec/changes/rt-03-ports-adapters-doubles/`. No **Critical** or **High Priority** security, correctness, or concurrency issues were found. Two **Medium Priority** architectural/operational improvements and two **Low Priority** quick wins are documented below.
+The `RT-04` pure domain core strictly adheres to Hexagonal Architecture boundaries (`docs/backend-standards.md`), Python 3.12 type safety, and deterministic domain logic (`docs/base-standards.md`). No **Critical** or **High Priority** security, correctness, or concurrency issues were found. Two minor quick wins identified during the audit were resolved inline (`estados.py` `# type: ignore` removal and `reglas.py` `dataclasses.replace` cleanup), and remaining non-blocking items are noted below.
 
 ---
 
 ## Critical & High Priority Issues
 
 None found.
-- **SQL Injection:** All queries in `src/urgencia/infraestructura/persistencia/repositorio.py` and `bd.py` use parameterized `?` placeholders.
-- **Domain Isolation:** `src/urgencia/dominio/puertos.py` has zero imports from `fastapi`, `sqlite3`, `httpx`, or wall-clock `datetime.now()`, enforced by AST inspection in `tests/unitarios/test_puertos_y_dobles.py`.
-- **Secrets & Config:** All settings are loaded via `pydantic-settings` in `src/urgencia/config.py` with startup validation.
+- **Domain Isolation:** All modules in `src/urgencia/dominio/` have zero imports from `fastapi`, `sqlite3`, `httpx`, or wall-clock `datetime.now()`, verified by `test_should_keep_domain_layer_free_of_framework_io_and_wall_clock`.
+- **Input & Boundary Validation:** `estados.py` validates naive local `datetime`s, integer `categoria` (`1..5`, excluding `bool`), non-empty `box` on `inicio_atencion`, and per-patient timestamp monotonicity before state transitions.
+- **Immutability & Purity:** Domain entities (`EpisodioPaciente`, `EventoDominio`, `EntradaCola`, `AlertaDominio`) use `dataclass(frozen=True, slots=True)`, and `evaluar_estado_temporal` returns new state snapshots without mutating inputs.
 
 ---
 
-## Medium Priority Findings
+## Resolved During Audit (Quick Wins)
 
-### 1. Per-call `httpx.Client` instantiation in `ConectorCamasHTTP`
-- **Location:** [conector_http.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/camas/conector_http.py#L25-L38)
-- **Observation:** `_build_client()` creates and closes a fresh `httpx.Client` on every `asignar_box` and `consultar_estado` call.
-- **Impact:** Prevents TCP connection reuse across retries (up to 3 attempts in `HU-05-01`). Acceptable for current challenge volume, but suboptimal under repeated retries.
-- **Recommendation (Effort: ~15 min):** Accept an optional shared `httpx.Client` or manage a persistent client instance with an explicit `close()` method wired to FastAPI lifespan in `HU-05`.
-
-### 2. Unexercised non-transactional fallback branches in `RepositorioSQLite`
-- **Location:** [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py#L25-L44)
-- **Observation:** Coverage on `repositorio.py` is 89%; lines 25, 33, and 43–44 (nested `ejecutar_en_transaccion` when `_conn` is already open, and standalone `actualizar_reloj_dominio` outside a transaction) are not covered by current tests.
-- **Recommendation (Effort: ~10 min):** Add unit/integration assertions in `tests/integracion/test_repositorio_sqlite.py` covering both branches to reach 100% coverage.
+1. **Removed `# type: ignore[assignment]` in [estados.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/estados.py#L145-L153):** Replaced reused `nuevo_estado` assignment with `estado_destino` for clean static typing.
+2. **Eliminated field repetition in [reglas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/reglas.py#L112):** Replaced manual 12-field `EntradaCola(...)` reconstruction after sorting with `dataclasses.replace(item[3], posicion=idx)`.
 
 ---
 
-## Low Priority / Quick Wins
+## Low Priority / Remaining Observations
 
-1. **Remove `# type: ignore[no-untyped-def]` in test stub** ([test_puertos_y_dobles.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/unitarios/test_puertos_y_dobles.py#L72)): Add explicit `Callable[[Repositorio], T]` annotation to `_DummyRepo.ejecutar_en_transaccion`.
-2. **Add explicit non-negative version guard in `aplicar_migraciones`** ([bd.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/bd.py#L99)): Validate `version > 0` before formatting `PRAGMA user_version = {int(version)};` for defense in depth.
+### 1. Uncovered defensive guard branches in `src/urgencia/dominio/` (Effort: ~10 min)
+- **Locations:** [estados.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/estados.py#L29), [modelos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/modelos.py#L117), [evaluacion.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/evaluacion.py#L36), [reglas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/reglas.py#L25)
+- **Observation:** Defensive guards for empty `event_id`/`paciente_id`, unsupported category in `TiemposObjetivo.para_categoria`, and timezone-aware `referencia` are not yet exercised by dedicated unit tests (domain coverage is already **97%**).
+- **Recommendation:** Add parameterized edge-case assertions when convenient.
 
----
-
-## Prioritized Action Plan
-
-| Priority | Item | Target File | Effort |
-|---|---|---|---|
-| Medium | Reuse `httpx.Client` across retries (when wiring `HU-05`) | `src/urgencia/infraestructura/camas/conector_http.py` | 15 min |
-| Medium | Cover non-tx fallback branches in `RepositorioSQLite` | `tests/integracion/test_repositorio_sqlite.py` | 10 min |
-| Low | Replace `# type: ignore` with typed signature in `_DummyRepo` | `tests/unitarios/test_puertos_y_dobles.py` | 5 min |
-| Low | Add `version > 0` guard in `aplicar_migraciones` | `src/urgencia/infraestructura/persistencia/bd.py` | 5 min |
+### 2. Carry-over from `RT-03` (`infraestructura/`)
+- Per-call `httpx.Client` instantiation in [conector_http.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/camas/conector_http.py) (can be wired to FastAPI lifespan in `HU-05`).
+- Unexercised nested/standalone branches in [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py).
