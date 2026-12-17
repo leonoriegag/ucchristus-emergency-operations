@@ -1,0 +1,52 @@
+schema: spec-driven
+
+context: |
+  Tech stack: Python 3.12, FastAPI, Pydantic v2, Uvicorn, SQLite (sqlite3 stdlib, WAL mode), httpx, pydantic-settings, pytest, ruff.
+  Architecture: Single-process modular monolith (urgencia) + standalone bed simulator (simulador_camas) using Clean/Hexagonal Architecture (dominio/, aplicacion/, infraestructura/, api/, cli.py).
+  Domain: Emergency Triage & Bed Assignment Service (Challenge 05 Urgencia). GUI, real bed system, and authentication are out of scope.
+  Language: Write all technical artifacts, code, comments, and docs in English, while preserving exact Spanish contract identifiers, rejection codes, and message templates required by 05_urgencia/.
+
+  Project specs (single source of truth): Before creating any artifact or implementing changes, read and apply:
+  - docs/base-standards.md — core principles, TDD, language standards, symlink & OpenSpec rules
+  - docs/backend-standards.md — architecture, pure domain rules, resilient bed connector, SQLite concurrency, testing standards, and open architectural alignment points
+  - docs/frontend-standards.md — frontend baseline (GUI currently out of scope)
+  - docs/documentation-standards.md — documentation maintenance rules
+  - docs/api-spec.yml — OpenAPI 3.0 contracts for urgencia and simulador_camas
+  - docs/data-model.md — SQLite schema, state machines, and invariants
+  - docs/development_guide.md — environment setup, CLI, and test commands
+  - docs/openspec-tasks-mandatory-steps.md — mandatory task checklist and verification reports
+
+  Agents and skills:
+  - Adopt ai-specs/agents/backend-developer.md for backend work (and ai-specs/agents/frontend-developer.md only if frontend work is ever introduced).
+  - Adopt ai-specs/agents/product-strategy-analyst.md when refining or enriching user stories.
+  - Use ai-specs/skills/ for workflow guidance when applicable (e.g., enrich-us, code-auditing, adversarial-review, update-docs, commit).
+
+rules:
+  proposal:
+    - Read docs/base-standards.md and docs/backend-standards.md before drafting.
+    - Explicitly state what is out of scope (GUI, real bed system, authentication) and trace to user-stories.md and 05_urgencia/ requirements.
+    - Identify and resolve any relevant open architectural alignment points from docs/backend-standards.md.
+  specs:
+    - Align HTTP endpoints, status codes, and payloads with docs/api-spec.yml.
+    - Align entities, state transitions, and constraints with docs/data-model.md.
+    - Preserve exact Spanish contract field names and acceptance templates from 05_urgencia/.
+  design:
+    - Keep dominio/ pure (no FastAPI, sqlite3, httpx, or wall-clock imports) behind interfaces in dominio/puertos.py.
+    - Keep external bed-system HTTP calls outside SQLite write transactions (three-phase assignment).
+    - Maintain deterministic domain evaluation with explicit timestamps/injectable clocks.
+  tasks:
+    - Follow docs/openspec-tasks-mandatory-steps.md in full.
+    - Start with Step 0 (create feature branch feature/<change-name>-backend).
+    - Include TDD tasks, unit tests + SQLite verification report in specs/<change-name>/reports/, manual curl endpoint testing (agent-executed), backend/simulator E2E tests (pytest tests/extremo_a_extremo/), and technical documentation updates.
+
+operations:
+  apply:
+    guidance:
+      - Adopt ai-specs/agents/backend-developer.md and apply docs/base-standards.md (small baby steps, TDD).
+      - Run pytest and ruff check . after implementation changes.
+      - Execute all manual curl tests and E2E verification directly; never delegate testing to the user.
+      - Keep docs/api-spec.yml, docs/data-model.md, and docs/backend-standards.md synchronized with any contract or schema change.
+  archive:
+    guidance:
+      - Verify all mandatory tasks, verification reports, and documentation updates in docs/ are complete before archiving.
+      - Summarize the archive outcome and any updated specs before finishing.
