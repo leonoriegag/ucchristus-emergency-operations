@@ -94,6 +94,18 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
         def actualizar_reloj_dominio(self, momento: datetime) -> None:
             _ = momento
 
+        def listar_episodios_en_cola(self):  # type: ignore[no-untyped-def]
+            return []
+
+        def listar_claves_alerta_excedido(self) -> set[tuple[str, int]]:
+            return set()
+
+        def obtener_ultima_saturacion_en(self) -> datetime | None:
+            return None
+
+        def registrar_evaluacion_temporal(self, resultado) -> None:  # type: ignore[no-untyped-def]
+            _ = resultado
+
     class _DummyCamas:
         def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
             return ResultadoAsignacionCamas(
@@ -174,3 +186,50 @@ def test_should_run_use_case_with_substitute_adapters_and_rollback_on_error() ->
         pass
 
     assert repo.obtener_reloj_dominio() == datetime(2026, 12, 17, 11, 5)
+
+
+def test_should_enforce_naive_clock_and_monotonic_domain_clock_in_doubles() -> None:
+    """Verify RelojFijo requires naive datetimes and RepositorioEnMemoria tracks temporal ops."""
+    from datetime import UTC, timedelta
+
+    import pytest
+
+    from tests.dobles import RelojFijo, RepositorioEnMemoria
+    from urgencia.dominio.evaluacion import evaluar_estado_temporal
+    from urgencia.dominio.modelos import EpisodioPaciente, EstadoEpisodio, TiemposObjetivo
+
+    with pytest.raises(ValueError, match="naive"):
+        RelojFijo(datetime(2026, 12, 17, 11, 5, tzinfo=UTC))
+
+    reloj = RelojFijo(datetime(2026, 12, 17, 11, 5))
+    with pytest.raises(ValueError, match="naive"):
+        reloj.fijar(datetime(2026, 12, 17, 12, 0, tzinfo=UTC))
+
+    repo = RepositorioEnMemoria()
+    repo.actualizar_reloj_dominio(datetime(2026, 12, 17, 11, 30))
+    repo.actualizar_reloj_dominio(datetime(2026, 12, 17, 11, 10))
+    assert repo.obtener_reloj_dominio() == datetime(2026, 12, 17, 11, 30)
+
+    ep = EpisodioPaciente(
+        paciente_id="PAC-1",
+        episodio=1,
+        estado=EstadoEpisodio.EN_COLA,
+        llegada_en=datetime(2026, 12, 17, 10, 0),
+        triage_en=datetime(2026, 12, 17, 10, 5),
+        ultimo_evento_en=datetime(2026, 12, 17, 10, 5),
+        categoria=4,
+    )
+    repo.guardar_episodio(ep)
+    assert len(repo.listar_episodios_en_cola()) == 1
+
+    resultado = evaluar_estado_temporal(
+        repo.listar_episodios_en_cola(),
+        datetime(2026, 12, 17, 12, 10),
+        TiemposObjetivo({1: 0, 2: 15, 3: 30, 4: 60, 5: 120}),
+    )
+    repo.registrar_evaluacion_temporal(resultado)
+    assert ("PAC-1", 1) in repo.listar_claves_alerta_excedido()
+    assert repo.listar_episodios_en_cola()[0].escalada_a == 3
+
+    reloj.avanzar(timedelta(minutes=1))
+    assert reloj.ahora() == datetime(2026, 12, 17, 11, 6)

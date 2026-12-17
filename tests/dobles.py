@@ -2,9 +2,17 @@
 
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TypeVar
 
+from urgencia.dominio.modelos import (
+    AlertaDominio,
+    CambioEstadoDominio,
+    EpisodioPaciente,
+    EstadoEpisodio,
+    ResultadoEvaluacionTemporal,
+)
 from urgencia.dominio.puertos import (
     AsignacionExterna,
     EstadoIntentoCamas,
@@ -19,10 +27,17 @@ class RelojFijo:
     """Deterministic controllable clock double."""
 
     def __init__(self, inicial: datetime) -> None:
+        self._validar_naive(inicial)
         self._ahora = inicial
 
     def ahora(self) -> datetime:
-        """Return the current fixed datetime."""
+        """Return the current fixed naive datetime."""
+        return self._ahora
+
+    def fijar(self, momento: datetime) -> datetime:
+        """Set the fixed clock to a specific naive datetime."""
+        self._validar_naive(momento)
+        self._ahora = momento
         return self._ahora
 
     def avanzar(self, delta: timedelta) -> datetime:
@@ -30,20 +45,34 @@ class RelojFijo:
         self._ahora = self._ahora + delta
         return self._ahora
 
+    @staticmethod
+    def _validar_naive(momento: datetime) -> None:
+        if momento.tzinfo is not None:
+            raise ValueError("RelojFijo requires a naive local datetime")
+
 
 class RepositorioEnMemoria:
     """In-memory Repositorio double with snapshot rollback on transaction failure."""
 
     def __init__(self) -> None:
         self._reloj_dominio: datetime | None = None
+        self._episodios: dict[str, EpisodioPaciente] = {}
+        self._cambios: list[CambioEstadoDominio] = []
+        self._alertas: dict[str, AlertaDominio] = {}
 
     def ejecutar_en_transaccion(self, fn: Callable[[Repositorio], T]) -> T:
         """Execute callback atomically, rolling back state on exception."""
-        snapshot = deepcopy(self._reloj_dominio)
+        snap_reloj = deepcopy(self._reloj_dominio)
+        snap_episodios = deepcopy(self._episodios)
+        snap_cambios = deepcopy(self._cambios)
+        snap_alertas = deepcopy(self._alertas)
         try:
             return fn(self)
         except BaseException:
-            self._reloj_dominio = snapshot
+            self._reloj_dominio = snap_reloj
+            self._episodios = snap_episodios
+            self._cambios = snap_cambios
+            self._alertas = snap_alertas
             raise
 
     def obtener_reloj_dominio(self) -> datetime | None:
@@ -51,8 +80,65 @@ class RepositorioEnMemoria:
         return self._reloj_dominio
 
     def actualizar_reloj_dominio(self, momento: datetime) -> None:
-        """Update the stored domain clock timestamp (minute precision, matching SQLite)."""
-        self._reloj_dominio = momento.replace(second=0, microsecond=0)
+        """Update the stored domain clock timestamp monotonically (minute precision)."""
+        normalizado = momento.replace(second=0, microsecond=0)
+        if self._reloj_dominio is None or normalizado > self._reloj_dominio:
+            self._reloj_dominio = normalizado
+
+    def guardar_episodio(self, episodio: EpisodioPaciente) -> None:
+        """Store or replace an episode snapshot (helper for tests)."""
+        self._episodios[episodio.paciente_id] = episodio
+
+    def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
+        """Return all episodes currently in EN_COLA state."""
+        return [
+            ep for ep in self._episodios.values() if ep.estado is EstadoEpisodio.EN_COLA
+        ]
+
+    def listar_claves_alerta_excedido(self) -> set[tuple[str, int]]:
+        """Return (paciente_id, episodio) keys that already have a tiempo_excedido alert."""
+        return {
+            (alerta.paciente_id, alerta.episodio)
+            for alerta in self._alertas.values()
+            if alerta.tipo == "tiempo_excedido"
+            and alerta.paciente_id is not None
+            and alerta.episodio is not None
+        }
+
+    def obtener_ultima_saturacion_en(self) -> datetime | None:
+        """Return the emitida_en timestamp of the most recent saturacion alert."""
+        fechas = [
+            alerta.emitida_en
+            for alerta in self._alertas.values()
+            if alerta.tipo == "saturacion"
+        ]
+        return max(fechas) if fechas else None
+
+    def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
+        """Persist escalations and alerts idempotently."""
+        for ep_escalado in resultado.episodios_escalados:
+            actual = self._episodios.get(ep_escalado.paciente_id)
+            if (
+                actual is not None
+                and actual.episodio == ep_escalado.episodio
+                and actual.escalada_a is None
+            ):
+                self._episodios[ep_escalado.paciente_id] = replace(
+                    actual, escalada_a=ep_escalado.escalada_a
+                )
+        for cambio in resultado.cambios_escalamiento:
+            self._cambios.append(cambio)
+        for alerta in resultado.alertas_tiempo_excedido:
+            normalizada = replace(
+                alerta, emitida_en=alerta.emitida_en.replace(second=0, microsecond=0)
+            )
+            self._alertas.setdefault(normalizada.clave_dedup, normalizada)
+        if resultado.alerta_saturacion is not None:
+            sat_normalizada = replace(
+                resultado.alerta_saturacion,
+                emitida_en=resultado.alerta_saturacion.emitida_en.replace(second=0, microsecond=0),
+            )
+            self._alertas.setdefault(sat_normalizada.clave_dedup, sat_normalizada)
 
 
 class ConectorCamasFalso:

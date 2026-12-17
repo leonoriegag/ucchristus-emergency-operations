@@ -4,8 +4,8 @@ from datetime import datetime
 
 
 class RelojSistema:
-    """Reloj implementation returning naive local system time."""
+    """Reloj implementation returning naive local system time (ahora_operativo)."""
 
     def ahora(self) -> datetime:
-        """Return the current local naive datetime."""
+        """Return the current operational local naive datetime."""
         return datetime.now().replace(tzinfo=None)

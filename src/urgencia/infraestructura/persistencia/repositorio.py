@@ -1,11 +1,20 @@
 """SQLite repository adapter implementing the Repositorio port."""
 
+import json
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
+from urgencia.dominio.modelos import (
+    AlertaDominio,
+    EpisodioPaciente,
+    EstadoBox,
+    EstadoEpisodio,
+    ResultadoEvaluacionTemporal,
+    TipoEvento,
+)
 from urgencia.dominio.puertos import Repositorio
 from urgencia.infraestructura.persistencia.bd import abrir_conexion, transaccion_escritura
 
@@ -29,19 +38,50 @@ class RepositorioSQLite:
 
     def obtener_reloj_dominio(self) -> datetime | None:
         """Read sistema.reloj_de_dominio from SQLite."""
-        if self._conn is not None:
-            return self._read_reloj(self._conn)
-        with abrir_conexion(self._db_path) as conn:
-            return self._read_reloj(conn)
+        return self._ejecutar_lectura(self._read_reloj)
 
     def actualizar_reloj_dominio(self, momento: datetime) -> None:
-        """Persist sistema.reloj_de_dominio in YYYY-MM-DDTHH:MM format."""
+        """Persist sistema.reloj_de_dominio monotonically in YYYY-MM-DDTHH:MM format."""
         valor = momento.strftime("%Y-%m-%dT%H:%M")
+        self._ejecutar_escritura(
+            lambda conn: conn.execute(
+                """
+                UPDATE sistema
+                SET reloj_de_dominio = ?
+                WHERE id = 1 AND (reloj_de_dominio IS NULL OR reloj_de_dominio < ?);
+                """,
+                (valor, valor),
+            )
+        )
+
+    def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
+        """Return all episodes currently in EN_COLA state."""
+        return self._ejecutar_lectura(self._read_episodios_en_cola)
+
+    def listar_claves_alerta_excedido(self) -> set[tuple[str, int]]:
+        """Return (paciente_id, episodio) keys that already have a tiempo_excedido alert."""
+        return self._ejecutar_lectura(self._read_claves_excedido)
+
+    def obtener_ultima_saturacion_en(self) -> datetime | None:
+        """Return the emitida_en timestamp of the most recent saturacion alert."""
+        return self._ejecutar_lectura(self._read_ultima_saturacion)
+
+    def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
+        """Persist escalations and alerts atomically and idempotently."""
+        self._ejecutar_escritura(lambda conn: self._write_evaluacion_temporal(conn, resultado))
+
+    def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:
-            self._conn.execute("UPDATE sistema SET reloj_de_dominio = ? WHERE id = 1;", (valor,))
+            return fn(self._conn)
+        with abrir_conexion(self._db_path) as conn:
+            return fn(conn)
+
+    def _ejecutar_escritura(self, fn: Callable[[sqlite3.Connection], object]) -> None:
+        if self._conn is not None:
+            fn(self._conn)
             return
         with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
-            conn.execute("UPDATE sistema SET reloj_de_dominio = ? WHERE id = 1;", (valor,))
+            fn(conn)
 
     @staticmethod
     def _read_reloj(conn: sqlite3.Connection) -> datetime | None:
@@ -49,3 +89,131 @@ class RepositorioSQLite:
         if row is None or row["reloj_de_dominio"] is None:
             return None
         return datetime.fromisoformat(str(row["reloj_de_dominio"]))
+
+    @staticmethod
+    def _read_episodios_en_cola(conn: sqlite3.Connection) -> list[EpisodioPaciente]:
+        rows = conn.execute(
+            "SELECT * FROM paciente WHERE estado = ?;",
+            (EstadoEpisodio.EN_COLA.value,),
+        ).fetchall()
+        return [RepositorioSQLite._row_to_episodio(row) for row in rows]
+
+    @staticmethod
+    def _read_claves_excedido(conn: sqlite3.Connection) -> set[tuple[str, int]]:
+        rows = conn.execute(
+            """
+            SELECT paciente_id, episodio
+            FROM alerta
+            WHERE tipo = 'tiempo_excedido'
+              AND paciente_id IS NOT NULL
+              AND episodio IS NOT NULL;
+            """
+        ).fetchall()
+        return {(str(row["paciente_id"]), int(row["episodio"])) for row in rows}
+
+    @staticmethod
+    def _read_ultima_saturacion(conn: sqlite3.Connection) -> datetime | None:
+        row = conn.execute(
+            """
+            SELECT emitida_en
+            FROM alerta
+            WHERE tipo = 'saturacion'
+            ORDER BY emitida_en DESC, id DESC
+            LIMIT 1;
+            """
+        ).fetchone()
+        if row is None or row["emitida_en"] is None:
+            return None
+        return datetime.fromisoformat(str(row["emitida_en"]))
+
+    @staticmethod
+    def _write_evaluacion_temporal(
+        conn: sqlite3.Connection,
+        resultado: ResultadoEvaluacionTemporal,
+    ) -> None:
+        for ep in resultado.episodios_escalados:
+            conn.execute(
+                """
+                UPDATE paciente
+                SET escalada_a = ?
+                WHERE paciente_id = ? AND episodio = ? AND escalada_a IS NULL;
+                """,
+                (ep.escalada_a, ep.paciente_id, ep.episodio),
+            )
+        for cambio in resultado.cambios_escalamiento:
+            detalle = (
+                json.dumps({"motivo": cambio.detalle}, ensure_ascii=False)
+                if cambio.detalle
+                else None
+            )
+            conn.execute(
+                """
+                INSERT INTO cambio_estado (
+                    paciente_id, episodio, tipo, desde, hasta,
+                    ocurrido_en, registrado_en, causa_tipo, causa_id, detalle_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    cambio.paciente_id,
+                    cambio.episodio,
+                    cambio.tipo,
+                    cambio.desde,
+                    cambio.hasta,
+                    cambio.ocurrido_en.strftime("%Y-%m-%dT%H:%M"),
+                    cambio.registrado_en.strftime("%Y-%m-%dT%H:%M"),
+                    cambio.causa_tipo,
+                    cambio.causa_id,
+                    detalle,
+                ),
+            )
+        for alerta in resultado.alertas_tiempo_excedido:
+            RepositorioSQLite._insert_alerta(conn, alerta)
+        if resultado.alerta_saturacion is not None:
+            RepositorioSQLite._insert_alerta(conn, resultado.alerta_saturacion)
+
+    @staticmethod
+    def _insert_alerta(conn: sqlite3.Connection, alerta: AlertaDominio) -> None:
+        datos_json = json.dumps(alerta.datos, ensure_ascii=False)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO alerta (
+                tipo, emitida_en, desde_en, paciente_id, episodio, clave_dedup, datos_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                alerta.tipo,
+                alerta.emitida_en.strftime("%Y-%m-%dT%H:%M"),
+                alerta.desde_en.strftime("%Y-%m-%dT%H:%M"),
+                alerta.paciente_id,
+                alerta.episodio,
+                alerta.clave_dedup,
+                datos_json,
+            ),
+        )
+
+    @staticmethod
+    def _row_to_episodio(row: sqlite3.Row) -> EpisodioPaciente:
+        def _dt(col: str) -> datetime | None:
+            val = row[col]
+            return datetime.fromisoformat(str(val)) if val is not None else None
+
+        tipo_cierre_raw = row["tipo_cierre"]
+        return EpisodioPaciente(
+            paciente_id=str(row["paciente_id"]),
+            episodio=int(row["episodio"]),
+            estado=EstadoEpisodio(str(row["estado"])),
+            llegada_en=datetime.fromisoformat(str(row["llegada_en"])),
+            ultimo_evento_en=datetime.fromisoformat(str(row["ultimo_evento_en"])),
+            categoria=int(row["categoria"]) if row["categoria"] is not None else None,
+            triage_en=_dt("triage_en"),
+            triage_event_id=(
+                str(row["triage_event_id"]) if row["triage_event_id"] is not None else None
+            ),
+            atencion_en=_dt("atencion_en"),
+            box_evento=str(row["box_evento"]) if row["box_evento"] is not None else None,
+            cierre_en=_dt("cierre_en"),
+            tipo_cierre=TipoEvento(str(tipo_cierre_raw)) if tipo_cierre_raw is not None else None,
+            escalada_a=int(row["escalada_a"]) if row["escalada_a"] is not None else None,
+            estado_box=EstadoBox(str(row["estado_box"])),
+            box=str(row["box"]) if row["box"] is not None else None,
+        )

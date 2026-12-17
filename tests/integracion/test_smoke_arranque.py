@@ -124,3 +124,20 @@ def test_should_start_simulador_camas_app_when_initialized() -> None:
 
     # Assert
     assert response.status_code == 200
+
+
+def test_should_inject_custom_reloj_into_fastapi_app_state(tmp_path: Path) -> None:
+    """Verify create_app accepts an injectable Reloj and exposes it on app.state.reloj."""
+    from datetime import datetime
+
+    from tests.dobles import RelojFijo
+    from urgencia.api.app import create_app
+    from urgencia.config import UrgenciaConfig
+
+    reloj_fijo = RelojFijo(datetime(2026, 12, 17, 14, 0))
+    app = create_app(
+        UrgenciaConfig(_env_file=None, URGENCIA_BD=tmp_path / "clock.db"),
+        reloj=reloj_fijo,
+    )
+    assert app.state.reloj is reloj_fijo
+    assert app.state.reloj.ahora() == datetime(2026, 12, 17, 14, 0)
