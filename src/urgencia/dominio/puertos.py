@@ -6,7 +6,11 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
 
-from urgencia.dominio.modelos import EpisodioPaciente, ResultadoEvaluacionTemporal
+from urgencia.dominio.modelos import (
+    CambioEstadoDominio,
+    EpisodioPaciente,
+    ResultadoEvaluacionTemporal,
+)
 
 T = TypeVar("T")
 
@@ -93,6 +97,18 @@ class Repositorio(Protocol):
 
     def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
         """Persist escalations and alerts produced by temporal evaluation idempotently."""
+        ...
+
+    def guardar_episodio(
+        self,
+        episodio: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None = None,
+    ) -> None:
+        """Persist an episode snapshot and optional state-change audit record atomically."""
+        ...
+
+    def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
+        """Append an immutable state-change audit record."""
         ...
 
 

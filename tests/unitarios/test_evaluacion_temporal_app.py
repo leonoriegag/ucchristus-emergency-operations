@@ -59,6 +59,15 @@ def test_should_trigger_sla_escalation_and_saturation_when_clock_advances_withou
     assert res3.saturacion_emitida is False
     assert all(ep.escalada_a == 2 for ep in repo.listar_episodios_en_cola())
     assert repo.obtener_reloj_dominio() == t0
+    assert len(repo._cambios) == 5
+    assert all(
+        c.tipo == "escalamiento"
+        and c.desde == "C3"
+        and c.hasta == "C2"
+        and c.causa_tipo == "tiempo"
+        and c.causa_id
+        for c in repo._cambios
+    )
 
     # Re-run at t0 + 65 min: escalations are not duplicated
     reloj.avanzar(timedelta(minutes=4))

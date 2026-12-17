@@ -85,9 +85,19 @@ class RepositorioEnMemoria:
         if self._reloj_dominio is None or normalizado > self._reloj_dominio:
             self._reloj_dominio = normalizado
 
-    def guardar_episodio(self, episodio: EpisodioPaciente) -> None:
-        """Store or replace an episode snapshot (helper for tests)."""
+    def guardar_episodio(
+        self,
+        episodio: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None = None,
+    ) -> None:
+        """Store or replace an episode snapshot and append optional audit record."""
         self._episodios[episodio.paciente_id] = episodio
+        if cambio is not None:
+            self._cambios.append(cambio)
+
+    def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
+        """Append an immutable state-change audit record."""
+        self._cambios.append(cambio)
 
     def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
         """Return all episodes currently in EN_COLA state."""
