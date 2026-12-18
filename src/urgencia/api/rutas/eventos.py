@@ -32,7 +32,7 @@ def _map_resultado_http(res: ResultadoProcesamientoEvento) -> JSONResponse:
             estado=res.estado.value if res.estado is not None else "",
             alertas_generadas=[],
         )
-        return JSONResponse(status_code=status.HTTP_200_OK, content=body.model_dump())
+        return JSONResponse(status_code=status.HTTP_201_CREATED, content=body.model_dump())
 
     if res.resultado is ResultadoRecepcion.DUPLICADO:
         body = EventoDuplicadoResponse(

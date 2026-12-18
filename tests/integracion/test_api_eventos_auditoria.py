@@ -19,8 +19,8 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, Path]:
     return TestClient(app), db_path
 
 
-def test_should_return_200_and_audit_accepted_and_duplicate_events(tmp_path: Path) -> None:
-    """Verify POST /eventos returns 200 for accepted and duplicate events with audit rows."""
+def test_should_return_201_for_accepted_and_200_for_duplicate_events(tmp_path: Path) -> None:
+    """Verify POST /eventos returns 201 for accepted and 200 for duplicate events."""
     client, db_path = _make_client(tmp_path)
     payload = {
         "event_id": "EV-API-1",
@@ -32,7 +32,7 @@ def test_should_return_200_and_audit_accepted_and_duplicate_events(tmp_path: Pat
     resp1 = client.post("/eventos", json=payload)
     resp2 = client.post("/eventos", json=payload)
 
-    assert resp1.status_code == 200
+    assert resp1.status_code == 201
     assert resp1.json()["resultado"] == "aceptado"
     assert resp1.json()["episodio"] == 1
     assert resp1.json()["estado"] == "REGISTRADO"
