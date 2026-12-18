@@ -38,8 +38,8 @@ def test_should_create_schema_from_scratch_with_wal_and_pragmas(tmp_path: Path) 
 
     # Assert
     assert db_path.is_file()
-    assert version == 1
-    assert obtener_version_esquema(db_path) == 1
+    assert version == 2
+    assert obtener_version_esquema(db_path) == 2
 
     with abrir_conexion(db_path) as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
@@ -81,7 +81,7 @@ def test_should_be_idempotent_when_migrations_run_twice(tmp_path: Path) -> None:
     version_second = aplicar_migraciones(db_path)
 
     # Assert
-    assert version_second == 1
+    assert version_second == 2
     with abrir_conexion(db_path) as conn:
         row = conn.execute(
             "SELECT paciente_id FROM paciente WHERE paciente_id = 'PAC-KEEP';"
@@ -253,6 +253,6 @@ def test_should_report_live_schema_version_on_salud_endpoint(tmp_path: Path) -> 
     assert response.status_code == 200
     assert response.json() == {
         "estado": "ok",
-        "version_esquema": 1,
+        "version_esquema": 2,
         "ultimo_contacto_camas": None,
     }

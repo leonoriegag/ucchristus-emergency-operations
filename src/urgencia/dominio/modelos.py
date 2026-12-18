@@ -41,6 +41,15 @@ class MotivoRechazo(StrEnum):
     TIEMPO_NO_MONOTONICO = "tiempo_no_monotonico"
     PAYLOAD_INVALIDO = "payload_invalido"
     DUPLICADO_INCONSISTENTE = "duplicado_inconsistente"
+    ERROR_PROCESAMIENTO = "error_procesamiento"
+
+
+class ResultadoRecepcion(StrEnum):
+    """Append-only reception audit outcome for an incoming event."""
+
+    ACEPTADO = "aceptado"
+    DUPLICADO = "duplicado"
+    RECHAZADO = "rechazado"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,3 +166,21 @@ class ResultadoEvaluacionTemporal:
     cambios_escalamiento: tuple[CambioEstadoDominio, ...] = ()
     alertas_tiempo_excedido: tuple[AlertaDominio, ...] = ()
     alerta_saturacion: AlertaDominio | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EventoRecibidoRegistro:
+    """Immutable append-only audit record for an incoming event reception."""
+
+    event_id: str
+    payload_json: str
+    payload_hash: str
+    resultado: ResultadoRecepcion
+    recibido_en: datetime
+    paciente_id: str | None = None
+    episodio: int | None = None
+    tipo: TipoEvento | None = None
+    fecha_hora: datetime | None = None
+    categoria: int | None = None
+    box: str | None = None
+    motivo_codigo: MotivoRechazo | None = None

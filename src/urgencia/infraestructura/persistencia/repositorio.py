@@ -13,7 +13,10 @@ from urgencia.dominio.modelos import (
     EpisodioPaciente,
     EstadoBox,
     EstadoEpisodio,
+    EventoRecibidoRegistro,
+    MotivoRechazo,
     ResultadoEvaluacionTemporal,
+    ResultadoRecepcion,
     TipoEvento,
 )
 from urgencia.dominio.puertos import Repositorio
@@ -82,6 +85,18 @@ class RepositorioSQLite:
     def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
         """Append an immutable state-change audit row to cambio_estado."""
         self._ejecutar_escritura(lambda conn: self._insert_cambio_estado(conn, cambio))
+
+    def obtener_episodio(self, paciente_id: str) -> EpisodioPaciente | None:
+        """Return the current or most recent episode snapshot for a patient, if any."""
+        return self._ejecutar_lectura(lambda conn: self._read_episodio(conn, paciente_id))
+
+    def obtener_evento_original(self, event_id: str) -> EventoRecibidoRegistro | None:
+        """Return the original non-duplicate reception record for an event_id, if any."""
+        return self._ejecutar_lectura(lambda conn: self._read_evento_original(conn, event_id))
+
+    def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
+        """Append an immutable reception audit row to evento_recibido."""
+        self._ejecutar_escritura(lambda conn: self._insert_evento_recibido(conn, registro))
 
     def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:
@@ -262,6 +277,89 @@ class RepositorioSQLite:
                 alerta.clave_dedup,
                 datos_json,
             ),
+        )
+
+    @staticmethod
+    def _read_episodio(conn: sqlite3.Connection, paciente_id: str) -> EpisodioPaciente | None:
+        row = conn.execute(
+            "SELECT * FROM paciente WHERE paciente_id = ?;",
+            (paciente_id,),
+        ).fetchone()
+        return RepositorioSQLite._row_to_episodio(row) if row is not None else None
+
+    @staticmethod
+    def _read_evento_original(
+        conn: sqlite3.Connection, event_id: str
+    ) -> EventoRecibidoRegistro | None:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM evento_recibido
+            WHERE event_id = ?
+              AND (
+                  resultado = 'aceptado'
+                  OR (
+                      resultado = 'rechazado'
+                      AND COALESCE(motivo_codigo, '') != 'duplicado_inconsistente'
+                  )
+              )
+            ORDER BY id ASC
+            LIMIT 1;
+            """,
+            (event_id,),
+        ).fetchone()
+        return RepositorioSQLite._row_to_evento_recibido(row) if row is not None else None
+
+    @staticmethod
+    def _insert_evento_recibido(
+        conn: sqlite3.Connection, registro: EventoRecibidoRegistro
+    ) -> None:
+        fecha_hora_str = (
+            registro.fecha_hora.strftime("%Y-%m-%dT%H:%M")
+            if registro.fecha_hora is not None
+            else None
+        )
+        conn.execute(
+            """
+            INSERT INTO evento_recibido (
+                event_id, paciente_id, episodio, tipo, fecha_hora, categoria, box,
+                payload_json, payload_hash, resultado, motivo_codigo, recibido_en
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                registro.event_id,
+                registro.paciente_id,
+                registro.episodio,
+                registro.tipo.value if registro.tipo is not None else None,
+                fecha_hora_str,
+                registro.categoria,
+                registro.box,
+                registro.payload_json,
+                registro.payload_hash,
+                registro.resultado.value,
+                registro.motivo_codigo.value if registro.motivo_codigo is not None else None,
+                registro.recibido_en.strftime("%Y-%m-%dT%H:%M:%S"),
+            ),
+        )
+
+    @staticmethod
+    def _row_to_evento_recibido(row: sqlite3.Row) -> EventoRecibidoRegistro:
+        fecha_raw = row["fecha_hora"]
+        tipo_raw = row["tipo"]
+        motivo_raw = row["motivo_codigo"]
+        return EventoRecibidoRegistro(
+            event_id=str(row["event_id"]),
+            paciente_id=str(row["paciente_id"]) if row["paciente_id"] is not None else None,
+            episodio=int(row["episodio"]) if row["episodio"] is not None else None,
+            tipo=TipoEvento(str(tipo_raw)) if tipo_raw is not None else None,
+            fecha_hora=datetime.fromisoformat(str(fecha_raw)) if fecha_raw is not None else None,
+            categoria=int(row["categoria"]) if row["categoria"] is not None else None,
+            box=str(row["box"]) if row["box"] is not None else None,
+            payload_json=str(row["payload_json"]),
+            payload_hash=str(row["payload_hash"]),
+            resultado=ResultadoRecepcion(str(row["resultado"])),
+            motivo_codigo=MotivoRechazo(str(motivo_raw)) if motivo_raw is not None else None,
+            recibido_en=datetime.fromisoformat(str(row["recibido_en"])),
         )
 
     @staticmethod

@@ -163,9 +163,8 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 2. **Box Assignment Trigger & Recovery (`D7`/`D9` vs `HU-05-02`/`HU-05-04B`)**:
    - `architecture.md` (D7, P1, P3) defines `POST /asignaciones-box` as an explicit manual command without automatic background retry.
    - `user-stories.md` defines automatic box orchestration and automatic recovery/reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses.
-3. **Unparseable Event Auditing (`architecture.md` §6.3 vs `HU-01-03`)**:
-   - `architecture.md` returns HTTP 400 without persisting when JSON is unparseable or lacks `event_id`/`paciente_id`.
-   - `user-stories.md` (`HU-01-03`) requires append-only persistence of every received event, including unparseable payloads.
+3. **Unparseable Event Auditing (`architecture.md` §6.3 vs `HU-01-03`) — RESOLVED (`HU-01-03`)**:
+   - `HU-01-03` takes precedence: every received payload, including malformed JSON and payloads missing `event_id`/`paciente_id`, is persisted append-only in `evento_recibido` (using a synthetic `INVALID:<uuid4>` `event_id` when missing/unparseable and `motivo_codigo = 'payload_invalido'`) before returning HTTP `400`.
 
 ---
 

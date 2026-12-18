@@ -30,7 +30,7 @@ Append-only audit log of every event received (one row per reception). Source of
 
 **Fields:**
 - `id`: INTEGER (Primary Key, auto-increment arrival sequence)
-- `event_id`: TEXT (Event identifier from payload)
+- `event_id`: TEXT (Event identifier from payload, or synthetic `INVALID:<uuid4>` when unparseable/missing)
 - `paciente_id`: TEXT (Nullable; patient identifier, kept without a DB-level FK so rejected/unparseable events can be audited append-only)
 - `episodio`: INTEGER (Nullable; populated when the event is accepted into an episode)
 - `tipo`: TEXT (Event type: `llegada`, `triage`, `inicio_atencion`, `alta`, `hospitalizacion`)
@@ -40,11 +40,11 @@ Append-only audit log of every event received (one row per reception). Source of
 - `payload_json`: TEXT (Raw JSON payload preserved for audit)
 - `payload_hash`: TEXT (Canonical hash to detect `duplicado` vs `duplicado_inconsistente`)
 - `resultado`: TEXT (`aceptado`, `duplicado`, `rechazado`)
-- `motivo_codigo`: TEXT (Nullable; stable rejection code, e.g., `paciente_desconocido`, `transicion_invalida`, `llegada_repetida`, `tiempo_no_monotonico`, `payload_invalido`, `duplicado_inconsistente`)
+- `motivo_codigo`: TEXT (Nullable; stable rejection code, e.g., `paciente_desconocido`, `transicion_invalida`, `llegada_repetida`, `tiempo_no_monotonico`, `payload_invalido`, `duplicado_inconsistente`, `error_procesamiento`)
 - `recibido_en`: TEXT (Wall-clock timestamp)
 
 **Constraints:**
-- Partial unique index on `evento_recibido(event_id)` where `resultado != 'duplicado'` (enforces CA3 at DB level).
+- Partial unique index on `evento_recibido(event_id)` where `resultado = 'aceptado' OR (resultado = 'rechazado' AND COALESCE(motivo_codigo, '') != 'duplicado_inconsistente')` (enforces CA3 at DB level while allowing append-only `duplicado` and `duplicado_inconsistente` records).
 
 ---
 
