@@ -88,3 +88,22 @@ class ColaResponse(BaseModel):
     referencia: str
     total: int
     cola: list[ColaItem]
+
+
+class AlertaItemResponse(BaseModel):
+    """Serialized operational/clinical alert item."""
+
+    id: int
+    tipo: str
+    emitida_en: str
+    desde_en: str
+    paciente_id: str | None = None
+    episodio: int | None = None
+    datos: dict[str, object]
+
+
+class AlertasResponse(BaseModel):
+    """Paginated/filtered alerts query response envelope."""
+
+    total: int
+    alertas: list[AlertaItemResponse]

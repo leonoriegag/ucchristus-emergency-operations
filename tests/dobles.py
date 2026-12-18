@@ -8,6 +8,7 @@ from typing import TypeVar
 
 from urgencia.dominio.modelos import (
     AlertaDominio,
+    AlertaPersistida,
     CambioEstadoDominio,
     EpisodioPaciente,
     EstadoEpisodio,
@@ -176,6 +177,39 @@ class RepositorioEnMemoria:
                 emitida_en=resultado.alerta_saturacion.emitida_en.replace(second=0, microsecond=0),
             )
             self._alertas.setdefault(sat_normalizada.clave_dedup, sat_normalizada)
+
+    def listar_alertas(
+        self,
+        *,
+        tipo: str | None = None,
+        paciente_id: str | None = None,
+        desde: datetime | None = None,
+        hasta: datetime | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        """Return (total_matching, alerts) filtered and ordered newest-first."""
+        items = [
+            AlertaPersistida(
+                id=idx,
+                tipo=alerta.tipo,
+                emitida_en=alerta.emitida_en,
+                desde_en=alerta.desde_en,
+                paciente_id=alerta.paciente_id,
+                episodio=alerta.episodio,
+                datos=dict(alerta.datos),
+            )
+            for idx, alerta in enumerate(self._alertas.values(), start=1)
+        ]
+        filtradas = [
+            a
+            for a in items
+            if (tipo is None or a.tipo == tipo)
+            and (paciente_id is None or a.paciente_id == paciente_id)
+            and (desde is None or a.emitida_en >= desde)
+            and (hasta is None or a.emitida_en <= hasta)
+        ]
+        filtradas.sort(key=lambda a: (a.emitida_en, a.id), reverse=True)
+        return len(filtradas), filtradas[:limit]
 
 
 class ConectorCamasFalso:

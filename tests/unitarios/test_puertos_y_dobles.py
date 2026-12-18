@@ -123,6 +123,12 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
         def registrar_evento_recibido(self, registro) -> None:  # type: ignore[no-untyped-def]
             _ = registro
 
+        def listar_alertas(  # type: ignore[no-untyped-def]
+            self, *, tipo=None, paciente_id=None, desde=None, hasta=None, limit=100
+        ):
+            _ = (tipo, paciente_id, desde, hasta, limit)
+            return 0, []
+
     class _DummyCamas:
         def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
             return ResultadoAsignacionCamas(

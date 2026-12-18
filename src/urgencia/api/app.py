@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 
+from urgencia.api.rutas.alertas import router as alertas_router
 from urgencia.api.rutas.cola import router as cola_router
 from urgencia.api.rutas.eventos import router as eventos_router
 from urgencia.api.rutas.salud import router as salud_router
@@ -24,4 +25,5 @@ def create_app(config: UrgenciaConfig | None = None, reloj: Reloj | None = None)
     app.include_router(salud_router)
     app.include_router(eventos_router)
     app.include_router(cola_router)
+    app.include_router(alertas_router)
     return app

@@ -1,14 +1,10 @@
 """HTTP routes for read-only prioritized queue queries."""
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from urgencia.api.esquemas import (
-    ColaItem,
-    ColaResponse,
-    ErrorDetalle,
-    ErrorResponse,
-)
+from urgencia.api.errores import respuesta_error
+from urgencia.api.esquemas import ColaItem, ColaResponse
 from urgencia.aplicacion.consultar_cola import (
     ErrorReferenciaInvalida,
     ErrorReferenciaPasada,
@@ -34,17 +30,7 @@ def get_cola(
     try:
         resultado = consultar_cola(repo, reloj, tiempos_objetivo, referencia=referencia)
     except (ErrorReferenciaPasada, ErrorReferenciaInvalida) as exc:
-        err = ErrorResponse(
-            error=ErrorDetalle(
-                codigo=exc.codigo,
-                mensaje=exc.mensaje,
-                detalles=exc.detalles,
-            )
-        )
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content=err.model_dump(),
-        )
+        return respuesta_error(exc.codigo, exc.mensaje, detalles=exc.detalles)
 
     return ColaResponse(
         referencia=resultado.referencia,

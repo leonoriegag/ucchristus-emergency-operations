@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
 
 from urgencia.dominio.modelos import (
+    AlertaPersistida,
     CambioEstadoDominio,
     EpisodioPaciente,
     EventoRecibidoRegistro,
@@ -126,6 +127,18 @@ class Repositorio(Protocol):
 
     def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
         """Append an immutable reception audit record to evento_recibido."""
+        ...
+
+    def listar_alertas(
+        self,
+        *,
+        tipo: str | None = None,
+        paciente_id: str | None = None,
+        desde: datetime | None = None,
+        hasta: datetime | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        """Return (total_matching, alerts) filtered and ordered deterministically."""
         ...
 
 
