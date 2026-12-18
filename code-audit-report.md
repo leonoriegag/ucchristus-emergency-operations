@@ -1,37 +1,35 @@
-# Code Audit Report
+# Code Audit Report — `uc_christus_challenge` (`urgencia`)
 
 - **Date:** 2026-12-17
-- **Branch:** `feature/hu-01-02-event-validation-and-rejection-backend`
-- **Scope:** `src/urgencia/` (`HU-01-02` event validation & rejection in `api/rutas/eventos.py`, `aplicacion/procesar_evento.py`, `dominio/estados.py`) and `tests/`
-- **Baseline Checks:** `pytest --cov=urgencia --cov-report=term-missing` (**116 passed**, 0 failed, **97% total coverage** across 926 statements), `ruff check .` (**All checks passed!**)
-
----
+- **Branch:** `feature/hu-06-duplicate-and-inconsistent-events-backend`
+- **Baseline:** `ruff check .` (0 errors), `pytest --cov=urgencia` (129 passed, 97% total coverage across 937 statements)
 
 ## Executive Summary
 
-The `urgencia` codebase and `HU-01-02` event validation and rejection changes adhere cleanly to Hexagonal Architecture boundaries (`docs/backend-standards.md`), Python 3.12 type safety, OpenAPI contracts (`docs/api-spec.yml`), and deterministic domain logic (`docs/base-standards.md`). **Zero Critical or High Priority issues** were found. `src/urgencia/api/rutas/eventos.py`, `src/urgencia/api/esquemas.py`, `src/urgencia/dominio/estados.py`, and `src/urgencia/dominio/modelos.py` each have **100% test coverage**, and `POST /eventos` returns `201 Created` on accepted events, `200 OK` on duplicates, `400 Bad Request` on malformed/unidentifiable payloads, and `422 Unprocessable Content` on semantic/event-level rejections without mutating `paciente` or `cambio_estado`.
+The codebase is in strong shape: Clean/Hexagonal boundaries in `src/urgencia/dominio/` and `src/urgencia/aplicacion/` are strictly preserved (zero imports from `fastapi`, `sqlite3`, `httpx`, or wall-clock `datetime.now()`), SQLite queries in `infraestructura/persistencia/` are parameterized and serialized via `BEGIN IMMEDIATE` + WAL mode, `ruff check .` passes with zero violations, and test coverage is 97% overall (`estados.py` 100%, `modelos.py` 100%, `puertos.py` 100%, `evaluacion_temporal.py` 100%, `eventos.py` 100%, `esquemas.py` 100%, `repositorio.py` 98%, `procesar_evento.py` 95%).
 
----
+Both **Medium Priority** findings from the prior audit have been resolved. **Zero Critical, High, or Medium Priority** issues remain; only two **Low Priority / Quick Win** items are noted.
 
-## Critical & High Priority Issues
+## Findings
 
-None found.
+### Critical / High / Medium Priority
+- None found.
 
-- **Security / SQL Injection:** All queries in [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py) use parameterized `?` placeholders; raw payloads are stored safely as text (`payload_json`) in `evento_recibido`.
-- **Hexagonal Isolation:** Verified by [test_puertos_y_dobles.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/unitarios/test_puertos_y_dobles.py#L19-L53) — zero `fastapi`, `sqlite3`, `httpx`, or `datetime.now()` calls in `src/urgencia/dominio/`.
-- **Contract Alignment & Non-Mutation:** [eventos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/eventos.py#L26-L63) maps `ACEPTADO -> 201`, `DUPLICADO -> 200`, `es_error_formato -> 400`, and semantic rejections -> `422`, with [test_api_validacion_rechazos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/integracion/test_api_validacion_rechazos.py) confirming zero mutations on `paciente` and `cambio_estado` on rejections.
+### Resolved Since Previous Audit
+1. **DIP leak (`sqlite3.IntegrityError` in `aplicacion/procesar_evento.py`) — RESOLVED:** `ConflictoIntegridadError` is defined in [puertos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/puertos.py), translated inside `RepositorioSQLite` ([repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py)), and caught in [procesar_evento.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/procesar_evento.py).
+2. **Duplicated race-handling block in `procesar_evento.py` — RESOLVED:** Extracted `_resolver_conflicto_si_existe` ([procesar_evento.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/procesar_evento.py#L99-L129)) and covered both valid and `PAYLOAD_INVALIDO` race paths plus real multi-threaded SQLite concurrency.
 
----
+### Low Priority / Quick Wins
 
-## Medium & Low Priority Observations
+1. **Remaining uncovered defensive branches**
+   - **Location:** [procesar_evento.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/procesar_evento.py) (lines `86`, `115`, `260`, `369`, `418`, `538-539`), [bd.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/bd.py) (lines `29`, `35`, `39`), and `ruff format --check .` formatting drift in 9 pre-existing files outside `HU-06` scope.
+   - **Recommendation:** Optional targeted unit tests and running `ruff format .` in a dedicated formatting commit.
 
-### 1. Defensive `IntegrityError` race-condition & compensating audit branches (Low)
-- **Locations:** [procesar_evento.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/procesar_evento.py#L321-L338), [procesar_evento.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/procesar_evento.py#L508-L509)
-- **Observation:** `procesar_evento.py` is at **92% coverage** (`11` missed lines, primarily concurrent `sqlite3.IntegrityError` race-recovery and outer compensating-audit exception fallback). Acceptable for SQLite single-writer semantics; can be covered with targeted mock fault-injection if desired.
+2. **Empty `tests/extremo_a_extremo/` suite**
+   - **Location:** `tests/extremo_a_extremo/__init__.py`
+   - **Issue:** `pytest tests/extremo_a_extremo/` collects `0` tests because `CA1`–`CA6` E2E scenarios depend on `HU-02`–`HU-05` endpoints (`GET /cola`, `GET /alertas`, `POST /asignaciones-box`).
+   - **Recommendation:** Populate `tests/extremo_a_extremo/` as `HU-02`–`HU-05` are implemented.
 
-### 2. `LoteResponse.alertas_generadas` placeholder (Low)
-- **Location:** [eventos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/eventos.py#L104-L110)
-- **Observation:** `alertas_generadas` currently returns `0` on `POST /eventos/lote` and `[]` on `POST /eventos` until `HU-02`/`HU-03` alert emission during ingestion is wired.
-
-### 3. Carry-over from `RT-03` (Quick Win / Future `HU-05`)
-- Per-call `httpx.Client` instantiation in [conector_http.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/camas/conector_http.py) can be pooled via FastAPI lifespan when `HU-05` is implemented.
+## Action Plan
+1. *(Downstream HUs)* Add `CA1`–`CA6` E2E tests in `tests/extremo_a_extremo/` as queue, alerting, and box-assignment endpoints land.
+2. *(Optional cleanup)* Run `ruff format .` in a standalone formatting commit to clear the 9 pre-existing unformatted files.

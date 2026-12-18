@@ -149,7 +149,25 @@ def _registrar_rechazo_formato(
         motivo_codigo=MotivoRechazo.PAYLOAD_INVALIDO,
         recibido_en=reloj.ahora(),
     )
-    repo.registrar_evento_recibido(registro)
+    try:
+        repo.registrar_evento_recibido(registro)
+    except ConflictoIntegridadError:
+        res_race = _resolver_conflicto_si_existe(
+            event_id=event_id,
+            paciente_id=paciente_id,
+            tipo=None,
+            fecha_hora=None,
+            categoria=None,
+            box=None,
+            raw_text=raw_text,
+            payload_hash=payload_hash,
+            repo=repo,
+            reloj=reloj,
+            inicio_ns=inicio_ns,
+        )
+        if res_race is not None:
+            return res_race
+        raise
     _log_recepcion(
         event_id,
         paciente_id,
@@ -298,6 +316,30 @@ def _procesar_objeto(
     paciente_id = raw_paciente_id.strip() if paciente_id_valid else None
     payload_hash = _hash_canonico(payload)
 
+    tipo = _parsear_tipo(payload.get("tipo"))
+    fecha_hora = _parsear_fecha_hora(payload.get("fecha_hora"))
+    categoria = _parsear_categoria(payload.get("categoria"))
+    box_raw = payload.get("box")
+    box = box_raw.strip() if isinstance(box_raw, str) and box_raw.strip() else None
+
+    if event_id_valid:
+        original = repo.obtener_evento_original(event_id)
+        if original is not None:
+            return _resolver_repetido(
+                original=original,
+                event_id=event_id,
+                paciente_id=paciente_id,
+                tipo=tipo,
+                fecha_hora=fecha_hora,
+                categoria=categoria,
+                box=box,
+                raw_text=raw_text,
+                payload_hash=payload_hash,
+                repo=repo,
+                reloj=reloj,
+                inicio_ns=inicio_ns,
+            )
+
     if not event_id_valid or not paciente_id_valid:
         return _registrar_rechazo_formato(
             repo=repo,
@@ -307,29 +349,6 @@ def _procesar_objeto(
             raw_text=raw_text,
             payload_hash=payload_hash,
             detalle="Missing required identifier(s): event_id and paciente_id",
-            inicio_ns=inicio_ns,
-        )
-
-    tipo = _parsear_tipo(payload.get("tipo"))
-    fecha_hora = _parsear_fecha_hora(payload.get("fecha_hora"))
-    categoria = _parsear_categoria(payload.get("categoria"))
-    box_raw = payload.get("box")
-    box = box_raw.strip() if isinstance(box_raw, str) and box_raw.strip() else None
-
-    original = repo.obtener_evento_original(event_id)
-    if original is not None:
-        return _resolver_repetido(
-            original=original,
-            event_id=event_id,
-            paciente_id=paciente_id,
-            tipo=tipo,
-            fecha_hora=fecha_hora,
-            categoria=categoria,
-            box=box,
-            raw_text=raw_text,
-            payload_hash=payload_hash,
-            repo=repo,
-            reloj=reloj,
             inicio_ns=inicio_ns,
         )
 

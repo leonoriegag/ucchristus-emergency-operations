@@ -170,3 +170,48 @@ def test_should_resolve_concurrent_integrity_error_race_as_duplicado(tmp_path: P
             "SELECT COUNT(*) FROM evento_recibido WHERE event_id = 'EV-RACE';"
         ).fetchone()[0]
     assert count == 2
+
+
+def test_should_not_mutate_domain_state_clock_or_alerts_on_duplicate_or_inconsistent_events() -> (
+    None
+):
+    """Verify duplicado and duplicado_inconsistente produce zero domain side effects."""
+    repo = RepositorioEnMemoria()
+    reloj = RelojFijo(datetime(2026, 12, 17, 10, 0, 0))
+
+    llegada = (
+        b'{"event_id":"EV-SIDE-1","paciente_id":"PAC-SIDE",'
+        b'"tipo":"llegada","fecha_hora":"2026-12-17T10:00"}'
+    )
+    triage = (
+        b'{"event_id":"EV-SIDE-2","paciente_id":"PAC-SIDE",'
+        b'"tipo":"triage","fecha_hora":"2026-12-17T10:05","categoria":3}'
+    )
+    triage_reordered = (
+        b'{"categoria":3,"fecha_hora":"2026-12-17T10:05",'
+        b'"tipo":"triage","paciente_id":"PAC-SIDE","event_id":"EV-SIDE-2"}'
+    )
+    triage_conflict = (
+        b'{"event_id":"EV-SIDE-2","paciente_id":"PAC-SIDE",'
+        b'"tipo":"triage","fecha_hora":"2026-12-17T10:10","categoria":2}'
+    )
+
+    assert procesar_evento_crudo(llegada, repo, reloj).resultado is ResultadoRecepcion.ACEPTADO
+    assert procesar_evento_crudo(triage, repo, reloj).resultado is ResultadoRecepcion.ACEPTADO
+
+    episodio_antes = repo.obtener_episodio("PAC-SIDE")
+    cambios_antes = len(repo._cambios)
+    alertas_antes = len(repo._alertas)
+    reloj_antes = repo.obtener_reloj_dominio()
+
+    res_dup = procesar_evento_crudo(triage_reordered, repo, reloj)
+    res_inc = procesar_evento_crudo(triage_conflict, repo, reloj)
+
+    assert res_dup.resultado is ResultadoRecepcion.DUPLICADO
+    assert res_inc.resultado is ResultadoRecepcion.RECHAZADO
+    assert res_inc.motivo_codigo is MotivoRechazo.DUPLICADO_INCONSISTENTE
+    assert repo.obtener_episodio("PAC-SIDE") == episodio_antes
+    assert len(repo._cambios) == cambios_antes
+    assert len(repo._alertas) == alertas_antes
+    assert repo.obtener_reloj_dominio() == reloj_antes
+    assert len(repo._eventos_recibidos) == 4
