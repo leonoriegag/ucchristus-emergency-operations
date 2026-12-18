@@ -62,3 +62,29 @@ class LoteResponse(BaseModel):
     duplicados: int
     rechazados: list[EventoRechazadoResponse]
     alertas_generadas: int = 0
+
+
+class ColaItem(BaseModel):
+    """Prioritized waiting queue entry aligned with docs/api-spec.yml."""
+
+    posicion: int
+    paciente_id: str
+    categoria: int
+    categoria_efectiva: int
+    escalada: bool
+    motivo: str | None = None
+    triage_en: str
+    espera_min: int
+    tiempo_objetivo_min: int
+    excedido: bool
+    exceso_min: int
+    estado_box: str
+    box: str | None = None
+
+
+class ColaResponse(BaseModel):
+    """Prioritized waiting queue response envelope."""
+
+    referencia: str
+    total: int
+    cola: list[ColaItem]
