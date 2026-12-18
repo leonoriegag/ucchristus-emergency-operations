@@ -25,6 +25,10 @@ class ErrorConectorCamas(Exception):
         self.mensaje = mensaje
 
 
+class ConflictoIntegridadError(Exception):
+    """Port-level error raised when persistence detects a uniqueness/integrity conflict."""
+
+
 class EstadoIntentoCamas(StrEnum):
     """Classified outcome of a single HTTP attempt to the bed system."""
 

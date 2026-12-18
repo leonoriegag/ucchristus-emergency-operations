@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from urgencia.dominio.modelos import (
     ResultadoRecepcion,
     TipoEvento,
 )
-from urgencia.dominio.puertos import Reloj, Repositorio
+from urgencia.dominio.puertos import ConflictoIntegridadError, Reloj, Repositorio
 
 _LOGGER = logging.getLogger("urgencia.aplicacion.procesar_evento")
 
@@ -95,6 +94,39 @@ def _parsear_categoria(raw: object) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     return raw
+
+
+def _resolver_conflicto_si_existe(
+    *,
+    event_id: str,
+    paciente_id: str | None,
+    tipo: TipoEvento | None,
+    fecha_hora: datetime | None,
+    categoria: int | None,
+    box: str | None,
+    raw_text: str,
+    payload_hash: str,
+    repo: Repositorio,
+    reloj: Reloj,
+    inicio_ns: int,
+) -> ResultadoProcesamientoEvento | None:
+    original = repo.obtener_evento_original(event_id)
+    if original is None:
+        return None
+    return _resolver_repetido(
+        original=original,
+        event_id=event_id,
+        paciente_id=paciente_id,
+        tipo=tipo,
+        fecha_hora=fecha_hora,
+        categoria=categoria,
+        box=box,
+        raw_text=raw_text,
+        payload_hash=payload_hash,
+        repo=repo,
+        reloj=reloj,
+        inicio_ns=inicio_ns,
+    )
 
 
 def _registrar_rechazo_formato(
@@ -318,23 +350,22 @@ def _procesar_objeto(
         )
         try:
             repo.registrar_evento_recibido(registro)
-        except sqlite3.IntegrityError:
-            orig_race = repo.obtener_evento_original(event_id)
-            if orig_race is not None:
-                return _resolver_repetido(
-                    original=orig_race,
-                    event_id=event_id,
-                    paciente_id=paciente_id,
-                    tipo=tipo,
-                    fecha_hora=fecha_hora,
-                    categoria=categoria,
-                    box=box,
-                    raw_text=raw_text,
-                    payload_hash=payload_hash,
-                    repo=repo,
-                    reloj=reloj,
-                    inicio_ns=inicio_ns,
-                )
+        except ConflictoIntegridadError:
+            res_race = _resolver_conflicto_si_existe(
+                event_id=event_id,
+                paciente_id=paciente_id,
+                tipo=tipo,
+                fecha_hora=fecha_hora,
+                categoria=categoria,
+                box=box,
+                raw_text=raw_text,
+                payload_hash=payload_hash,
+                repo=repo,
+                reloj=reloj,
+                inicio_ns=inicio_ns,
+            )
+            if res_race is not None:
+                return res_race
             raise
         _log_recepcion(
             event_id,
@@ -368,23 +399,22 @@ def _procesar_objeto(
             repo=repo,
             reloj=reloj,
         )
-    except sqlite3.IntegrityError:
-        orig_race = repo.obtener_evento_original(event_id)
-        if orig_race is not None:
-            return _resolver_repetido(
-                original=orig_race,
-                event_id=event_id,
-                paciente_id=paciente_id,
-                tipo=tipo,
-                fecha_hora=fecha_hora,
-                categoria=categoria,
-                box=box,
-                raw_text=raw_text,
-                payload_hash=payload_hash,
-                repo=repo,
-                reloj=reloj,
-                inicio_ns=inicio_ns,
-            )
+    except ConflictoIntegridadError:
+        res_race = _resolver_conflicto_si_existe(
+            event_id=event_id,
+            paciente_id=paciente_id,
+            tipo=tipo,
+            fecha_hora=fecha_hora,
+            categoria=categoria,
+            box=box,
+            raw_text=raw_text,
+            payload_hash=payload_hash,
+            repo=repo,
+            reloj=reloj,
+            inicio_ns=inicio_ns,
+        )
+        if res_race is not None:
+            return res_race
         raise
     except Exception:
         _registrar_fallo_procesamiento(

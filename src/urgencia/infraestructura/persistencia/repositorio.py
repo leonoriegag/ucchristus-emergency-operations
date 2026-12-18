@@ -19,7 +19,7 @@ from urgencia.dominio.modelos import (
     ResultadoRecepcion,
     TipoEvento,
 )
-from urgencia.dominio.puertos import Repositorio
+from urgencia.dominio.puertos import ConflictoIntegridadError, Repositorio
 from urgencia.infraestructura.persistencia.bd import abrir_conexion, transaccion_escritura
 
 T = TypeVar("T")
@@ -36,9 +36,12 @@ class RepositorioSQLite:
         """Execute callback inside a BEGIN IMMEDIATE transaction."""
         if self._conn is not None:
             return fn(self)
-        with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
-            tx_repo = RepositorioSQLite(self._db_path, _conn=conn)
-            return fn(tx_repo)
+        try:
+            with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
+                tx_repo = RepositorioSQLite(self._db_path, _conn=conn)
+                return fn(tx_repo)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictoIntegridadError(str(exc)) from exc
 
     def obtener_reloj_dominio(self) -> datetime | None:
         """Read sistema.reloj_de_dominio from SQLite."""
@@ -105,11 +108,14 @@ class RepositorioSQLite:
             return fn(conn)
 
     def _ejecutar_escritura(self, fn: Callable[[sqlite3.Connection], object]) -> None:
-        if self._conn is not None:
-            fn(self._conn)
-            return
-        with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
-            fn(conn)
+        try:
+            if self._conn is not None:
+                fn(self._conn)
+                return
+            with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
+                fn(conn)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictoIntegridadError(str(exc)) from exc
 
     @staticmethod
     def _read_reloj(conn: sqlite3.Connection) -> datetime | None:
