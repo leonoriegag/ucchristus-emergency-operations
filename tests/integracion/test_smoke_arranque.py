@@ -103,7 +103,7 @@ def test_should_return_ok_when_calling_salud_endpoint(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json() == {
         "estado": "ok",
-        "version_esquema": 1,
+        "version_esquema": 2,
         "ultimo_contacto_camas": None,
     }
 

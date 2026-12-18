@@ -9,6 +9,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 from urgencia.dominio.modelos import (
     CambioEstadoDominio,
     EpisodioPaciente,
+    EventoRecibidoRegistro,
     ResultadoEvaluacionTemporal,
 )
 
@@ -109,6 +110,18 @@ class Repositorio(Protocol):
 
     def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
         """Append an immutable state-change audit record."""
+        ...
+
+    def obtener_episodio(self, paciente_id: str) -> EpisodioPaciente | None:
+        """Return the current or most recent episode snapshot for a patient, if any."""
+        ...
+
+    def obtener_evento_original(self, event_id: str) -> EventoRecibidoRegistro | None:
+        """Return the original non-duplicate reception record for an event_id, if any."""
+        ...
+
+    def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
+        """Append an immutable reception audit record to evento_recibido."""
         ...
 
 

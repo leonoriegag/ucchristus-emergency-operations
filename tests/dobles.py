@@ -11,7 +11,10 @@ from urgencia.dominio.modelos import (
     CambioEstadoDominio,
     EpisodioPaciente,
     EstadoEpisodio,
+    EventoRecibidoRegistro,
+    MotivoRechazo,
     ResultadoEvaluacionTemporal,
+    ResultadoRecepcion,
 )
 from urgencia.dominio.puertos import (
     AsignacionExterna,
@@ -59,6 +62,7 @@ class RepositorioEnMemoria:
         self._episodios: dict[str, EpisodioPaciente] = {}
         self._cambios: list[CambioEstadoDominio] = []
         self._alertas: dict[str, AlertaDominio] = {}
+        self._eventos_recibidos: list[EventoRecibidoRegistro] = []
 
     def ejecutar_en_transaccion(self, fn: Callable[[Repositorio], T]) -> T:
         """Execute callback atomically, rolling back state on exception."""
@@ -66,6 +70,7 @@ class RepositorioEnMemoria:
         snap_episodios = deepcopy(self._episodios)
         snap_cambios = deepcopy(self._cambios)
         snap_alertas = deepcopy(self._alertas)
+        snap_eventos = deepcopy(self._eventos_recibidos)
         try:
             return fn(self)
         except BaseException:
@@ -73,6 +78,7 @@ class RepositorioEnMemoria:
             self._episodios = snap_episodios
             self._cambios = snap_cambios
             self._alertas = snap_alertas
+            self._eventos_recibidos = snap_eventos
             raise
 
     def obtener_reloj_dominio(self) -> datetime | None:
@@ -98,6 +104,27 @@ class RepositorioEnMemoria:
     def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
         """Append an immutable state-change audit record."""
         self._cambios.append(cambio)
+
+    def obtener_episodio(self, paciente_id: str) -> EpisodioPaciente | None:
+        """Return the current or most recent episode snapshot for a patient."""
+        return self._episodios.get(paciente_id)
+
+    def obtener_evento_original(self, event_id: str) -> EventoRecibidoRegistro | None:
+        """Return the original non-duplicate reception record for an event_id."""
+        for reg in self._eventos_recibidos:
+            if reg.event_id == event_id and (
+                reg.resultado is ResultadoRecepcion.ACEPTADO
+                or (
+                    reg.resultado is ResultadoRecepcion.RECHAZADO
+                    and reg.motivo_codigo is not MotivoRechazo.DUPLICADO_INCONSISTENTE
+                )
+            ):
+                return reg
+        return None
+
+    def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
+        """Append an immutable reception audit record."""
+        self._eventos_recibidos.append(registro)
 
     def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
         """Return all episodes currently in EN_COLA state."""
