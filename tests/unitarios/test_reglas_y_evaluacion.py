@@ -236,3 +236,36 @@ def test_should_raise_value_error_on_unsupported_category_or_aware_datetime() ->
 
     with pytest.raises(ValueError, match="naive local"):
         evaluar_estado_temporal([], aware, objetivos)
+
+
+def test_should_escalate_c5_to_c4_once_and_never_re_escalate_to_c3() -> None:
+    # Arrange: C5 target = 240 min, 2x = 480 min
+    triage_en = datetime(2026, 12, 16, 0, 0)
+    objetivos = TiemposObjetivo()
+    ep_c5 = _en_cola("PAC-C5", 5, triage_en)
+
+    # Act & Assert: 480 min -> no escalation
+    res_480 = evaluar_estado_temporal([ep_c5], datetime(2026, 12, 16, 8, 0), objetivos)
+    assert res_480.episodios_escalados == ()
+
+    # Act & Assert: 481 min -> escalates C5 -> C4
+    res_481 = evaluar_estado_temporal([ep_c5], datetime(2026, 12, 16, 8, 1), objetivos)
+    assert len(res_481.episodios_escalados) == 1
+    escalated = res_481.episodios_escalados[0]
+    assert escalated.categoria == 5
+    assert escalated.escalada_a == 4
+
+    # Act & Assert: 721 min later -> remains C4, never re-escalates to C3
+    res_721 = evaluar_estado_temporal(
+        [escalated],
+        datetime(2026, 12, 16, 12, 1),
+        objetivos,
+        episodios_con_alerta_excedido={("PAC-C5", 1)},
+    )
+    assert res_721.episodios_escalados == ()
+    assert res_721.cambios_escalamiento == ()
+    cola = ordenar_cola([escalated], datetime(2026, 12, 16, 12, 1), objetivos)
+    assert cola[0].categoria_base == 5
+    assert cola[0].categoria_efectiva == 4
+    assert cola[0].escalada is True
+    assert cola[0].motivo == "escalada de C5 a C4: espera 721 min > 2 x 240 min"

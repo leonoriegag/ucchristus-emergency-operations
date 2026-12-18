@@ -116,9 +116,7 @@ class ResultadoTransicion:
 class TiemposObjetivo:
     """Configured target wait times in minutes by triage category (1..5)."""
 
-    objetivos: dict[int, int] = field(
-        default_factory=lambda: {1: 0, 2: 10, 3: 60, 4: 120, 5: 240}
-    )
+    objetivos: dict[int, int] = field(default_factory=lambda: {1: 0, 2: 10, 3: 60, 4: 120, 5: 240})
 
     def para_categoria(self, categoria: int) -> int:
         """Return target wait minutes for the given base category."""
@@ -153,6 +151,19 @@ class AlertaDominio:
     emitida_en: datetime
     desde_en: datetime
     clave_dedup: str
+    paciente_id: str | None = None
+    episodio: int | None = None
+    datos: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class AlertaPersistida:
+    """Persisted alert read model returned by repository queries."""
+
+    id: int
+    tipo: str
+    emitida_en: datetime
+    desde_en: datetime
     paciente_id: str | None = None
     episodio: int | None = None
     datos: dict[str, object] = field(default_factory=dict)

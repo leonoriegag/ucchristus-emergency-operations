@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from urgencia.dominio.modelos import (
     AlertaDominio,
+    AlertaPersistida,
     CambioEstadoDominio,
     EpisodioPaciente,
     EstadoBox,
@@ -100,6 +101,27 @@ class RepositorioSQLite:
     def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
         """Append an immutable reception audit row to evento_recibido."""
         self._ejecutar_escritura(lambda conn: self._insert_evento_recibido(conn, registro))
+
+    def listar_alertas(
+        self,
+        *,
+        tipo: str | None = None,
+        paciente_id: str | None = None,
+        desde: datetime | None = None,
+        hasta: datetime | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        """Return (total_matching, alerts) filtered and ordered newest-first."""
+        return self._ejecutar_lectura(
+            lambda conn: self._read_alertas(
+                conn,
+                tipo=tipo,
+                paciente_id=paciente_id,
+                desde=desde,
+                hasta=hasta,
+                limit=limit,
+            )
+        )
 
     def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:
@@ -284,6 +306,58 @@ class RepositorioSQLite:
                 datos_json,
             ),
         )
+
+    @staticmethod
+    def _read_alertas(
+        conn: sqlite3.Connection,
+        *,
+        tipo: str | None,
+        paciente_id: str | None,
+        desde: datetime | None,
+        hasta: datetime | None,
+        limit: int,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if tipo is not None:
+            clauses.append("tipo = ?")
+            params.append(tipo)
+        if paciente_id is not None:
+            clauses.append("paciente_id = ?")
+            params.append(paciente_id)
+        if desde is not None:
+            clauses.append("emitida_en >= ?")
+            params.append(desde.strftime("%Y-%m-%dT%H:%M"))
+        if hasta is not None:
+            clauses.append("emitida_en <= ?")
+            params.append(hasta.strftime("%Y-%m-%dT%H:%M"))
+
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        count_row = conn.execute(f"SELECT COUNT(*) FROM alerta{where_sql};", params).fetchone()
+        total = int(count_row[0]) if count_row is not None else 0
+
+        rows = conn.execute(
+            f"""
+            SELECT id, tipo, emitida_en, desde_en, paciente_id, episodio, datos_json
+            FROM alerta{where_sql}
+            ORDER BY emitida_en DESC, id DESC
+            LIMIT ?;
+            """,
+            [*params, limit],
+        ).fetchall()
+        alertas = [
+            AlertaPersistida(
+                id=int(row["id"]),
+                tipo=str(row["tipo"]),
+                emitida_en=datetime.fromisoformat(str(row["emitida_en"])),
+                desde_en=datetime.fromisoformat(str(row["desde_en"])),
+                paciente_id=str(row["paciente_id"]) if row["paciente_id"] is not None else None,
+                episodio=int(row["episodio"]) if row["episodio"] is not None else None,
+                datos=json.loads(str(row["datos_json"])) if row["datos_json"] else {},
+            )
+            for row in rows
+        ]
+        return total, alertas
 
     @staticmethod
     def _read_episodio(conn: sqlite3.Connection, paciente_id: str) -> EpisodioPaciente | None:

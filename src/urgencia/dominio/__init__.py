@@ -4,6 +4,7 @@ from urgencia.dominio.estados import aplicar_evento
 from urgencia.dominio.evaluacion import evaluar_estado_temporal
 from urgencia.dominio.modelos import (
     AlertaDominio,
+    AlertaPersistida,
     CambioEstadoDominio,
     EntradaCola,
     EpisodioPaciente,
@@ -27,6 +28,7 @@ from urgencia.dominio.reglas import (
 
 __all__ = [
     "AlertaDominio",
+    "AlertaPersistida",
     "CambioEstadoDominio",
     "EntradaCola",
     "EpisodioPaciente",
