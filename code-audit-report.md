@@ -1,27 +1,31 @@
 # Code Audit Report — `uc_christus_challenge` (`urgencia`)
 
 - **Date:** 2026-12-18
-- **Branch:** `feature/hu-03-sla-escalation-alerts-backend`
-- **Scope:** `HU-03` (`evaluacion_temporal.py`, `consultar_alertas.py`, `api/rutas/alertas.py`, `api/esquemas.py`, `api/app.py`, `dominio/modelos.py`, `dominio/puertos.py`, `repositorio.py`, and associated tests) + repository baseline
-- **Baseline:** `ruff check .` (0 errors), `pytest --cov=urgencia` (157 passed, 97% total coverage across 1196 statements)
+- **Branch:** `feature/hu-04-c3-saturation-alerts-backend`
+- **Scope:** `HU-04` (`reglas.py`, `evaluacion.py`, `evaluacion_temporal.py`, `config.py`, `repositorio.py`, `consultar_alertas.py`, `api/rutas/alertas.py`, and `HU-04` unit/integration tests) + repository baseline
+- **Baseline:** `ruff check .` (0 errors), `pytest --cov=urgencia` (163 passed, 98% total coverage across 1202 statements)
 
 ## Executive Summary
 
-The `HU-03` implementation preserves Clean/Hexagonal Architecture boundaries: `dominio/` remains 100% pure (zero framework, I/O, or wall-clock imports), `evaluacion_temporal.py` emits structured JSON logs while delegating SLA/escalation rules to `dominio/evaluacion.py`, and `GET /alertas` ([alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/alertas.py)) is strictly read-only with parameterized SQLite queries in [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py).
+The `HU-04` implementation and test suite adhere to Clean/Hexagonal Architecture and `docs/backend-standards.md`:
+- `dominio/reglas.py` (`contar_c3_efectivos`) and `dominio/evaluacion.py` (`evaluar_estado_temporal`) remain 100% pure, deterministic, and free of FastAPI, `sqlite3`, `httpx`, or wall-clock imports.
+- Saturation detection evaluates effective `C3` episodes in `EN_COLA` after escalations (`C4 -> C3` included, `C3 -> C2` and non-`EN_COLA` excluded) and enforces the rolling 60-minute cooldown using `ahora_operativo` (`Reloj.ahora()`).
+- `RepositorioSQLite` (`obtener_ultima_saturacion_en`, `registrar_evaluacion_temporal`) uses parameterized SQL queries, atomic transactions, and `alerta.clave_dedup` uniqueness for restart-safe idempotency.
+- `GET /alertas?tipo=saturacion` is strictly read-only.
 
-**Zero Critical, High, or Medium Priority** issues were found. Only **Low Priority / Quick Win** items are noted.
+**Zero Critical, High, or Medium Priority** issues were found.
 
-## File-by-File Findings (`HU-03`)
+## File-by-File Findings (`HU-04`)
 
 | File | Coverage | Security / Architecture | Findings |
 |---|---|---|---|
-| [evaluacion_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/evaluacion_temporal.py) | 100% | Clean; structured JSON logs, transactional boundary | None |
-| [consultar_alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/consultar_alertas.py) | 100% | Clean; strict filter validation (`tipo`, `limit`, `YYYY-MM-DDTHH:MM`, `desde <= hasta`) | None |
-| [alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/alertas.py) | 100% | Clean; thin adapter, read-only | Minor `ErrorResponse` construction duplicated with `cola.py` |
-| [esquemas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/esquemas.py) | 100% | Clean; Pydantic v2 models match `api-spec.yml` | None |
-| [modelos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/modelos.py) | 100% | Clean; immutable frozen dataclasses | Pre-existing `ruff format` drift at line 119 |
-| [puertos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/puertos.py) | 100% | Clean; `Repositorio.listar_alertas` protocol | None |
-| [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py) | 99% | Clean; parameterized `?` SQL queries, `escalada_a IS NULL` guard, `INSERT OR IGNORE` | None |
+| [reglas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/reglas.py) | 94% | Clean; pure domain logic, naive datetime guard | Line 125 (`categoria is None or triage_en is None` defensive skip) not directly exercised |
+| [evaluacion.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/evaluacion.py) | 98% | Clean; pure evaluation, naive datetime guard | Line 51 (`categoria is None or triage_en is None` defensive skip) not directly exercised |
+| [evaluacion_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/evaluacion_temporal.py) | 100% | Clean; transactional boundary, structured JSON logs | Callers must pass `UrgenciaConfig` saturation settings explicitly (see Low #2) |
+| [config.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/config.py) | 100% | Clean; `pydantic-settings` with `ge=1` bounds | None |
+| [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py) | 99% | Clean; parameterized SQLite queries, `INSERT OR IGNORE` | None |
+| [consultar_alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/consultar_alertas.py) | 100% | Clean; strict filter validation, read-only | None |
+| [alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/alertas.py) | 100% | Clean; thin adapter, read-only | None |
 
 ## Findings
 
@@ -29,16 +33,12 @@ The `HU-03` implementation preserves Clean/Hexagonal Architecture boundaries: `d
 - None found.
 
 ### Low Priority / Quick Wins
-1. **Inline `ErrorResponse` mapping across route handlers (< 15 min):**
-   - **Location:** [alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/alertas.py#L38-L50) and [cola.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/rutas/cola.py#L37-L47).
-   - **Recommendation:** Extract a shared `api/errores.py` helper as additional routes (`HU-08`, `HU-05`) are added, per `docs/backend-standards.md`.
-2. **Upper-bound `limit=501` test case (< 5 min):**
-   - **Location:** [test_api_alertas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/integracion/test_api_alertas.py#L119-L133).
-   - **Recommendation:** Add an assertion for `limit=501` alongside `limit=0` to exercise both bounds explicitly.
-3. **Pre-existing `ruff format` drift (< 5 min):**
-   - **Location:** [modelos.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/modelos.py#L119) (and 9 pre-existing files outside `HU-03`).
-   - **Recommendation:** Run `ruff format .` in a dedicated formatting commit.
+1. **Uncovered defensive `None` triage guards (< 10 min):**
+   - **Location:** [reglas.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/reglas.py#L124-L125) and [evaluacion.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/dominio/evaluacion.py#L50-L51).
+   - **Recommendation:** Optional—keep as defensive guards or add a unit test with a malformed `EN_COLA` record lacking `triage_en`.
+2. **Explicit `UrgenciaConfig` propagation in `HU-09` scheduler (< 5 min):**
+   - **Location:** [evaluacion_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/evaluacion_temporal.py#L31-L32).
+   - **Recommendation:** When implementing `HU-09`, ensure the periodic runner passes `umbral_saturacion_c3=config.SATURACION_UMBRAL_C3` and `ventana_saturacion_min=config.SATURACION_VENTANA_MIN` explicitly.
 
 ## Action Plan
-1. *(Optional quick win)* Add `limit=501` assertion in `test_api_alertas.py` and extract `api/errores.py` when adding the next API route.
-2. Proceed with `/openspec-archive-change` and `/commit`.
+1. Proceed with `/openspec-archive-change` for `hu-04-c3-saturation-alerts` and `/commit` on `feature/hu-04-c3-saturation-alerts-backend`.

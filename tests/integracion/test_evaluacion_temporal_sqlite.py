@@ -117,3 +117,63 @@ def test_should_not_emit_duplicate_alert_when_clave_dedup_already_exists(
         except sqlite3.IntegrityError:
             raised = True
         assert raised is True
+
+
+def test_should_persist_saturation_alert_and_enforce_restart_safe_cooldown(
+    tmp_path: Path,
+) -> None:
+    """Persist saturacion with NULL patient fields and enforce 60-min restart cooldown."""
+    import json
+
+    db_path = tmp_path / "urgencia_saturacion.db"
+    aplicar_migraciones(db_path)
+
+    t0 = datetime(2026, 12, 16, 7, 10)
+    reloj = RelojFijo(datetime(2026, 12, 16, 7, 14))
+    repo1 = RepositorioSQLite(db_path)
+
+    for idx in range(1, 6):
+        repo1.guardar_episodio(
+            EpisodioPaciente(
+                paciente_id=f"PAC-SAT-{idx}",
+                episodio=1,
+                estado=EstadoEpisodio.EN_COLA,
+                categoria=3,
+                llegada_en=t0,
+                triage_en=t0 + timedelta(minutes=idx),
+                ultimo_evento_en=t0 + timedelta(minutes=idx),
+            )
+        )
+
+    res1 = ejecutar_evaluacion_temporal(repo1, reloj, TIEMPOS)
+    assert res1.saturacion_emitida is True
+    assert _contar_filas(db_path, "alerta", "tipo = 'saturacion'") == 1
+
+    with abrir_conexion(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT tipo, emitida_en, desde_en, paciente_id, episodio, clave_dedup, datos_json
+            FROM alerta
+            WHERE tipo = 'saturacion'
+            """
+        ).fetchone()
+        assert row is not None
+        assert row["emitida_en"] == "2026-12-16T07:14"
+        assert row["desde_en"] == "2026-12-16T07:14"
+        assert row["paciente_id"] is None
+        assert row["episodio"] is None
+        assert row["clave_dedup"] == "saturacion:2026-12-16T07:14"
+        assert json.loads(row["datos_json"]) == {"cantidad_c3": 5, "umbral": 5}
+
+    # Restart after 59 min -> suppressed
+    reloj.avanzar(timedelta(minutes=59))
+    repo2 = RepositorioSQLite(db_path)
+    res2 = ejecutar_evaluacion_temporal(repo2, reloj, TIEMPOS)
+    assert res2.saturacion_emitida is False
+    assert _contar_filas(db_path, "alerta", "tipo = 'saturacion'") == 1
+
+    # Advance +1 min (60 min total) -> emitted again
+    reloj.avanzar(timedelta(minutes=1))
+    res3 = ejecutar_evaluacion_temporal(repo2, reloj, TIEMPOS)
+    assert res3.saturacion_emitida is True
+    assert _contar_filas(db_path, "alerta", "tipo = 'saturacion'") == 2

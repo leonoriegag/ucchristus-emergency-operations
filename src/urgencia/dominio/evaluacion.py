@@ -34,6 +34,10 @@ def evaluar_estado_temporal(
     """Evaluate waiting episodes at referencia without mutating inputs or reading wall clock."""
     if referencia.tzinfo is not None:
         raise ValueError("referencia must be a naive local datetime")
+    if umbral_saturacion_c3 < 1:
+        raise ValueError("umbral_saturacion_c3 must be >= 1")
+    if ventana_saturacion_min < 1:
+        raise ValueError("ventana_saturacion_min must be >= 1")
 
     ya_alertados = episodios_con_alerta_excedido or set()
     ref_iso = referencia.isoformat(timespec="minutes")

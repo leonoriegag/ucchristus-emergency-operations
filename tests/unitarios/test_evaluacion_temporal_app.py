@@ -113,3 +113,60 @@ def test_should_reject_timezone_aware_referencia_in_evaluacion_temporal() -> Non
             TIEMPOS,
             referencia=datetime(2026, 12, 17, 10, 30, tzinfo=UTC),
         )
+
+
+def test_should_suppress_saturation_at_59_min_and_reemit_at_60_min_without_events() -> None:
+    """Operational clock advance suppresses at 59 min and re-emits at 60 min."""
+    t0 = datetime(2026, 12, 17, 10, 0)
+    reloj = RelojFijo(t0)
+    repo = RepositorioEnMemoria()
+
+    for idx in range(1, 6):
+        repo.guardar_episodio(_episodio_en_cola(f"PAC-SAT-{idx}", categoria=3, triage_en=t0))
+
+    res1 = ejecutar_evaluacion_temporal(repo, reloj, TIEMPOS)
+    assert res1.saturacion_emitida is True
+
+    reloj.avanzar(timedelta(minutes=59))
+    res_59 = ejecutar_evaluacion_temporal(repo, reloj, TIEMPOS)
+    assert res_59.saturacion_emitida is False
+
+    reloj.avanzar(timedelta(minutes=1))
+    res_60 = ejecutar_evaluacion_temporal(repo, reloj, TIEMPOS)
+    assert res_60.saturacion_emitida is True
+
+
+def test_should_propagate_urgencia_config_saturation_settings(tmp_path) -> None:
+    """UrgenciaConfig SATURACION_UMBRAL_C3 and SATURACION_VENTANA_MIN drive evaluation."""
+    from urgencia.config import UrgenciaConfig
+
+    config = UrgenciaConfig(
+        URGENCIA_BD=tmp_path / "cfg.db",
+        SATURACION_UMBRAL_C3=3,
+        SATURACION_VENTANA_MIN=30,
+    )
+    t0 = datetime(2026, 12, 17, 10, 0)
+    reloj = RelojFijo(t0)
+    repo = RepositorioEnMemoria()
+
+    for idx in range(1, 4):
+        repo.guardar_episodio(_episodio_en_cola(f"PAC-CFG-{idx}", categoria=3, triage_en=t0))
+
+    res1 = ejecutar_evaluacion_temporal(
+        repo,
+        reloj,
+        TIEMPOS,
+        umbral_saturacion_c3=config.SATURACION_UMBRAL_C3,
+        ventana_saturacion_min=config.SATURACION_VENTANA_MIN,
+    )
+    assert res1.saturacion_emitida is True
+
+    reloj.avanzar(timedelta(minutes=30))
+    res2 = ejecutar_evaluacion_temporal(
+        repo,
+        reloj,
+        TIEMPOS,
+        umbral_saturacion_c3=config.SATURACION_UMBRAL_C3,
+        ventana_saturacion_min=config.SATURACION_VENTANA_MIN,
+    )
+    assert res2.saturacion_emitida is True

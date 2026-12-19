@@ -134,3 +134,61 @@ def test_should_return_422_for_invalid_alert_query_filters(tmp_path: Path) -> No
     r_tipo = client.get("/alertas", params={"tipo": "inexistente"})
     assert r_tipo.status_code == 422
     assert r_tipo.json()["error"]["codigo"] == "filtro_invalido"
+
+
+def test_should_list_saturation_alerts_via_get_alertas_read_only(tmp_path: Path) -> None:
+    """GET /alertas?tipo=saturacion returns persisted saturation alerts without DB writes."""
+    client, db_path, reloj = _crear_cliente(tmp_path, datetime(2026, 12, 16, 7, 14))
+
+    for idx in range(1, 6):
+        pac = f"PAC-SAT-{idx}"
+        r_llegada = client.post(
+            "/eventos",
+            json={
+                "event_id": f"EV-LL-{idx}",
+                "paciente_id": pac,
+                "tipo": "llegada",
+                "fecha_hora": f"2026-12-16T07:0{idx}",
+            },
+        )
+        assert r_llegada.status_code == 201
+        r_triage = client.post(
+            "/eventos",
+            json={
+                "event_id": f"EV-TR-{idx}",
+                "paciente_id": pac,
+                "tipo": "triage",
+                "fecha_hora": f"2026-12-16T07:0{idx + 3}",
+                "categoria": 3,
+            },
+        )
+        assert r_triage.status_code == 201
+
+    repo = RepositorioSQLite(db_path)
+    cfg = client.app.state.config
+    objetivos = tiempos_objetivo_desde_config(cfg.tiempos_objetivo)
+    res = ejecutar_evaluacion_temporal(
+        repo,
+        reloj,
+        objetivos,
+        umbral_saturacion_c3=cfg.SATURACION_UMBRAL_C3,
+        ventana_saturacion_min=cfg.SATURACION_VENTANA_MIN,
+    )
+    assert res.saturacion_emitida is True
+
+    r_sat = client.get("/alertas", params={"tipo": "saturacion"})
+    assert r_sat.status_code == 200
+    body = r_sat.json()
+    assert body["total"] == 1
+    assert len(body["alertas"]) == 1
+    alerta = body["alertas"][0]
+    assert alerta["tipo"] == "saturacion"
+    assert alerta["emitida_en"] == "2026-12-16T07:14"
+    assert alerta["desde_en"] == "2026-12-16T07:14"
+    assert alerta["paciente_id"] is None
+    assert alerta["episodio"] is None
+    assert alerta["datos"] == {"cantidad_c3": 5, "umbral": 5}
+
+    with abrir_conexion(db_path) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM alerta WHERE tipo = 'saturacion'").fetchone()[0]
+        assert count == 1
