@@ -1,6 +1,7 @@
 """Unit tests for clinical rules (R2, R3, R4, R5, R7) and pure temporal evaluation."""
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -269,3 +270,83 @@ def test_should_escalate_c5_to_c4_once_and_never_re_escalate_to_c3() -> None:
     assert cola[0].categoria_efectiva == 4
     assert cola[0].escalada is True
     assert cola[0].motivo == "escalada de C5 a C4: espera 721 min > 2 x 240 min"
+
+
+def test_should_exclude_c3_escalated_to_c2_and_non_waiting_episodes_from_saturation() -> None:
+    """Only EN_COLA episodes with effective C3 count toward saturation."""
+    objetivos = TiemposObjetivo()  # C3: 60 min (2x=120), C4: 120 min (2x=240)
+    ref = datetime(2026, 12, 16, 10, 0)
+
+    c3_en_cola = [_en_cola(f"PAC-C3-{i}", 3, datetime(2026, 12, 16, 9, 30)) for i in range(1, 5)]
+    c3_escalated_to_c2 = replace(
+        _en_cola("PAC-ESC-C2", 3, datetime(2026, 12, 16, 7, 50)),
+        escalada_a=2,
+    )
+    c3_en_atencion = replace(
+        _en_cola("PAC-ATENCION", 3, datetime(2026, 12, 16, 9, 10)),
+        estado=EstadoEpisodio.EN_ATENCION,
+    )
+    c3_cerrado = replace(
+        _en_cola("PAC-CERRADO", 3, datetime(2026, 12, 16, 9, 0)),
+        estado=EstadoEpisodio.CERRADO,
+    )
+
+    episodios = [*c3_en_cola, c3_escalated_to_c2, c3_en_atencion, c3_cerrado]
+    assert contar_c3_efectivos(episodios, ref, objetivos) == 4
+    res_below = evaluar_estado_temporal(episodios, ref, objetivos)
+    assert res_below.alerta_saturacion is None
+
+    # Adding 1 C4 episode that escalates to C3 at ref pushes effective C3 count 4 -> 5
+    c4_to_c3 = _en_cola("PAC-C4-ESC", 4, datetime(2026, 12, 16, 5, 59))  # 241 min > 240
+    res_at_threshold = evaluar_estado_temporal([*episodios, c4_to_c3], ref, objetivos)
+    assert res_at_threshold.alerta_saturacion is not None
+    assert res_at_threshold.alerta_saturacion.datos == {"cantidad_c3": 5, "umbral": 5}
+
+
+def test_should_respect_custom_saturation_threshold_and_cooldown_window() -> None:
+    """Custom threshold and cooldown window parameters control saturation emission."""
+    objetivos = TiemposObjetivo()
+    t0 = datetime(2026, 12, 16, 10, 0)
+    episodios = [_en_cola(f"PAC-{i}", 3, t0) for i in range(1, 4)]  # 3 C3
+
+    res_emit = evaluar_estado_temporal(
+        episodios,
+        t0,
+        objetivos,
+        umbral_saturacion_c3=3,
+        ventana_saturacion_min=30,
+    )
+    assert res_emit.alerta_saturacion is not None
+    assert res_emit.alerta_saturacion.datos == {"cantidad_c3": 3, "umbral": 3}
+
+    res_suppressed = evaluar_estado_temporal(
+        episodios,
+        t0 + timedelta(minutes=29),
+        objetivos,
+        ultima_saturacion_en=t0,
+        umbral_saturacion_c3=3,
+        ventana_saturacion_min=30,
+    )
+    assert res_suppressed.alerta_saturacion is None
+
+    res_reemitted = evaluar_estado_temporal(
+        episodios,
+        t0 + timedelta(minutes=30),
+        objetivos,
+        ultima_saturacion_en=t0,
+        umbral_saturacion_c3=3,
+        ventana_saturacion_min=30,
+    )
+    assert res_reemitted.alerta_saturacion is not None
+
+
+def test_should_reject_non_positive_saturation_threshold_or_window() -> None:
+    """Domain boundary rejects umbral_saturacion_c3 < 1 or ventana_saturacion_min < 1."""
+    objetivos = TiemposObjetivo()
+    t0 = datetime(2026, 12, 16, 10, 0)
+
+    with pytest.raises(ValueError, match="umbral_saturacion_c3"):
+        evaluar_estado_temporal([], t0, objetivos, umbral_saturacion_c3=0)
+
+    with pytest.raises(ValueError, match="ventana_saturacion_min"):
+        evaluar_estado_temporal([], t0, objetivos, ventana_saturacion_min=0)
