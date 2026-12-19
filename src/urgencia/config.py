@@ -23,6 +23,8 @@ class UrgenciaConfig(BaseSettings):
     RUTA_TIEMPOS_OBJETIVO: Path = Path("05_urgencia/tiempos_objetivo.json")
     SATURACION_UMBRAL_C3: int = Field(default=5, ge=1)
     SATURACION_VENTANA_MIN: int = Field(default=60, ge=1)
+    EVALUACION_INTERVALO_SEG: float = Field(default=10.0, gt=0)
+    EVALUACION_AUTONOMA_HABILITADA: bool = True
     tiempos_objetivo: dict[str, int] = Field(default_factory=dict)
 
     @field_validator("URL_CAMAS")
