@@ -42,7 +42,7 @@ rules:
 operations:
   apply:
     guidance:
-      - Adopt ai-specs/agents/backend-developer.md and apply docs/base-standards.md (small baby steps, TDD).
+      - Read `ai-specs/agents/backend-developer.md` as canonical LIDR backend role context (do not copy it into `.cursor/agents/` or launch it as a native Cursor subagent). Apply `docs/base-standards.md` (small baby steps, TDD).
       - Run pytest and ruff check . after implementation changes.
       - Execute all manual curl tests and E2E verification directly; never delegate testing to the user.
       - Keep docs/api-spec.yml, docs/data-model.md, and docs/backend-standards.md synchronized with any contract or schema change.
