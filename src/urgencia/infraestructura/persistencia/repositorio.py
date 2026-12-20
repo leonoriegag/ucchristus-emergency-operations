@@ -229,6 +229,10 @@ class RepositorioSQLite:
         """Return the parent assignment row for clave."""
         return self._ejecutar_lectura(lambda conn: self._read_asignacion(conn, clave))
 
+    def buscar_box_activo(self, box: str) -> AsignacionBoxRegistro | None:
+        """Return the BOX_ASIGNADO row that holds box, using the open transaction."""
+        return self._ejecutar_lectura(lambda conn: self._read_box_activo(conn, box))
+
     def reclamar_asignacion_box(
         self,
         clave: str,
@@ -702,6 +706,20 @@ class RepositorioSQLite:
                 datetime.fromisoformat(str(en_curso)) if en_curso is not None else None
             ),
         )
+
+    @staticmethod
+    def _read_box_activo(conn: sqlite3.Connection, box: str) -> AsignacionBoxRegistro | None:
+        row = conn.execute(
+            """
+            SELECT clave FROM asignacion_box
+            WHERE estado = 'BOX_ASIGNADO' AND box = ?
+            LIMIT 1;
+            """,
+            (box,),
+        ).fetchone()
+        if row is None:
+            return None
+        return RepositorioSQLite._read_asignacion(conn, str(row["clave"]))
 
     @staticmethod
     def _read_intentos(conn: sqlite3.Connection, clave: str) -> list[IntentoAsignacionRegistro]:

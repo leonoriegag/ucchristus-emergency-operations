@@ -304,3 +304,54 @@ class _ConectorLento:
 
     def consultar_estado(self) -> list[object]:
         return []
+
+
+def test_should_return_box_ocupado_without_occupant_in_the_body(tmp_path: Path) -> None:
+    """An occupied label is HTTP 200 and the occupant is only on the alert."""
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(
+        guion=[
+            ResultadoAsignacionCamas(
+                estado=EstadoIntentoCamas.OK,
+                paciente_id="PAC-B",
+                clave=clave,
+                box="BOX-1",
+                codigo_http=200,
+                latencia_ms=2,
+            )
+        ]
+    )
+    client, db_path, _ = _client(tmp_path, camas)
+    repo = RepositorioSQLite(db_path)
+    _en_cola(repo, "PAC-A", 2, "EV-A")
+    _en_cola(repo, "PAC-B", 3, "EV-B")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE paciente
+            SET estado_box = 'BOX_ASIGNADO', box = 'BOX-1'
+            WHERE paciente_id = 'PAC-A'
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO asignacion_box (
+                clave, paciente_id, episodio, estado, box, total_intentos
+            ) VALUES ('box:PAC-A:EV-A', 'PAC-A', 1, 'BOX_ASIGNADO', 'BOX-1', 1)
+            """
+        )
+        conn.commit()
+
+    resp = client.post("/asignaciones-box", json={"paciente_id": "PAC-B"})
+    alertas = client.get("/alertas", params={"tipo": "inconsistencia_camas"})
+
+    assert resp.status_code == 200
+    cuerpo = resp.json()
+    assert cuerpo["estado"] == "pendiente_de_box"
+    assert cuerpo["box"] is None
+    assert cuerpo["ultimo_error"] == "box_ocupado"
+    assert "paciente_id_ocupante" not in cuerpo
+    assert "episodio_ocupante" not in cuerpo
+    datos = alertas.json()["alertas"][0]["datos"]
+    assert datos["paciente_id_ocupante"] == "PAC-A"
+    assert datos["episodio_ocupante"] == 1

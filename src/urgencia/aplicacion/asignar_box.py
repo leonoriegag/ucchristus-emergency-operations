@@ -122,9 +122,20 @@ def asignar_box(
     except ErrorAsignacionCamas as exc:
         raise ErrorAsignarBox(exc.codigo, exc.mensaje) from exc
 
-    cierre = repositorio.ejecutar_en_transaccion(
-        lambda tx: _cerrar(tx, reloj, reserva.clave, llamada)
-    )
+    try:
+        cierre = repositorio.ejecutar_en_transaccion(
+            lambda tx: _cerrar(tx, reloj, reserva.clave, llamada)
+        )
+    except ConflictoIntegridadError as exc:
+        if not _es_conflicto_box_activo(exc):
+            raise ErrorAsignarBox(
+                exc.codigo or "conflicto_integridad",
+                str(exc),
+                {"paciente_id": reserva.episodio.paciente_id, "clave": reserva.clave},
+            ) from exc
+        cierre = repositorio.ejecutar_en_transaccion(
+            lambda tx: _forzar_box_ocupado(tx, reloj, reserva.clave, llamada)
+        )
     if cierre.anulado or cierre.resultado is None:
         raise ErrorAsignarBox(
             "episodio_ya_no_en_cola",
@@ -258,8 +269,88 @@ def _cerrar(
     if llamada.exito and llamada.box:
         if fila.box and fila.box != llamada.box:
             return _cerrar_inconsistencia(tx, episodio, fila, llamada, clave, minuto)
+        if fila.box is None:
+            ocupante = tx.buscar_box_activo(llamada.box)
+            if ocupante is not None and ocupante.clave != clave:
+                return _cerrar_box_ocupado(
+                    tx, episodio, fila, llamada, clave, minuto, ocupante
+                )
         return _cerrar_exito(tx, episodio, fila, llamada, clave, minuto)
     return _cerrar_pendiente(tx, episodio, fila, llamada, clave, minuto)
+
+
+def _es_conflicto_box_activo(exc: ConflictoIntegridadError) -> bool:
+    """True when SQLite rejected a second active holder of one box label."""
+    mensaje = str(exc).lower()
+    return "asignacion_box.box" in mensaje and "paciente_id" not in mensaje
+
+
+def _forzar_box_ocupado(
+    tx: Repositorio,
+    reloj: Reloj,
+    clave: str,
+    llamada: ResultadoLlamadaResiliente,
+) -> _Cierre:
+    """Write the occupied-label close after a rolled-back confirming update."""
+    episodio = tx.obtener_episodio(llamada.paciente_id)
+    fila = tx.obtener_asignacion_box(clave)
+    if episodio is None or fila is None or not llamada.box:
+        raise ErrorAsignarBox("error_interno", f"Assignment {clave} disappeared before close")
+    minuto = reloj.ahora().replace(second=0, microsecond=0)
+    if episodio.estado is not EstadoEpisodio.EN_COLA:
+        tx.actualizar_cierre_asignacion(clave, "ANULADA", fila.box, fila.ultimo_error)
+        return _cierre_anulado(episodio.paciente_id, clave)
+    if fila.box is not None:
+        raise ErrorAsignarBox(
+            "conflicto_integridad",
+            f"Stored box for {clave} conflicts with another active assignment",
+            {"paciente_id": episodio.paciente_id, "clave": clave},
+        )
+    ocupante = tx.buscar_box_activo(llamada.box)
+    if ocupante is not None and ocupante.clave == clave:
+        ocupante = None
+    return _cerrar_box_ocupado(tx, episodio, fila, llamada, clave, minuto, ocupante)
+
+
+def _cerrar_box_ocupado(
+    tx: Repositorio,
+    episodio: EpisodioPaciente,
+    fila: AsignacionBoxRegistro,
+    llamada: ResultadoLlamadaResiliente,
+    clave: str,
+    minuto: datetime,
+    ocupante: AsignacionBoxRegistro | None,
+) -> _Cierre:
+    """Leave the claimant pending and record the active holder on the alert."""
+    tx.actualizar_cierre_asignacion(clave, "PENDIENTE_DE_BOX", None, "box_ocupado")
+    _aplicar_paciente(
+        tx,
+        episodio,
+        EstadoBox.PENDIENTE_DE_BOX,
+        None,
+        clave,
+        minuto,
+        ultimo_error="box_ocupado",
+    )
+    tx.registrar_alerta(
+        AlertaDominio(
+            tipo="inconsistencia_camas",
+            emitida_en=minuto,
+            desde_en=minuto,
+            clave_dedup=f"inconsistencia_camas:{clave}:box_ocupado:{llamada.box}",
+            paciente_id=episodio.paciente_id,
+            episodio=episodio.episodio,
+            datos={
+                "clave": clave,
+                "box": llamada.box,
+                "paciente_id_ocupante": None if ocupante is None else ocupante.paciente_id,
+                "episodio_ocupante": None if ocupante is None else ocupante.episodio,
+            },
+        )
+    )
+    return _cierre_ok(
+        _resultado_cierre(tx, episodio, clave, None, "box_ocupado", "pendiente_de_box", False, fila)
+    )
 
 
 def _cerrar_inconsistencia(

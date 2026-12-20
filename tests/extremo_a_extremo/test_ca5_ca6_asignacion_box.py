@@ -22,7 +22,7 @@ CORTE = datetime(2026, 12, 16, 11, 5)
 class _Simulador:
     """Fast-mode bed simulator bound to an ephemeral local port."""
 
-    def __init__(self) -> None:
+    def __init__(self, cantidad_boxes: int = 8) -> None:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = int(sock.getsockname()[1])
@@ -34,6 +34,7 @@ class _Simulador:
                 SEMILLA=1,
                 PROB_FALLO=0.0,
                 LATENCIA_MAX_SEG=0.0,
+                CANTIDAD_BOXES=cantidad_boxes,
             )
         )
         self._server = uvicorn.Server(
@@ -168,5 +169,35 @@ def test_should_leave_patient_pending_when_delay_exceeds_timeout_ca6(tmp_path: P
         )
         assert alertas.status_code == 200
         assert alertas.json()["total"] == 1
+    finally:
+        simulador.close()
+
+
+def test_should_leave_second_episode_pending_when_pool_has_one_box(tmp_path: Path) -> None:
+    """A one-box pool confirms the first episode and leaves the second box_ocupado."""
+    simulador = _Simulador(cantidad_boxes=1)
+    simulador.start()
+    try:
+        client = _urgencia(tmp_path, simulador.base_url, timeout_seg=3.0)
+        _encolar(client, "PAC-A", "EV-A", 2)
+        _encolar(client, "PAC-B", "EV-B", 3)
+
+        primero = client.post("/asignaciones-box", json={"paciente_id": "PAC-A"})
+        segundo = client.post("/asignaciones-box", json={"paciente_id": "PAC-B"})
+
+        assert primero.status_code == 201, primero.text
+        assert primero.json()["box"] == "BOX-1"
+        assert segundo.status_code == 200, segundo.text
+        assert segundo.json()["estado"] == "pendiente_de_box"
+        assert segundo.json()["ultimo_error"] == "box_ocupado"
+        assert segundo.json()["box"] is None
+
+        cola = client.get("/cola", params={"referencia": "2026-12-16T11:05"})
+        assert cola.status_code == 200
+        por_id = {item["paciente_id"]: item for item in cola.json()["cola"]}
+        assert por_id["PAC-A"]["estado_box"] == "BOX_ASIGNADO"
+        assert por_id["PAC-A"]["box"] == "BOX-1"
+        assert por_id["PAC-B"]["estado_box"] == "PENDIENTE_DE_BOX"
+        assert por_id["PAC-B"]["box"] is None
     finally:
         simulador.close()

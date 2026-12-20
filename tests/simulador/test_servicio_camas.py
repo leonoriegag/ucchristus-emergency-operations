@@ -26,6 +26,21 @@ def _servicio(**overrides: object) -> tuple[ServicioCamas, list[float]]:
     return servicio, esperas
 
 
+def test_should_reuse_box_1_after_pool_wrap_while_first_clave_still_holds_it() -> None:
+    """Pool wrap reuses BOX-1 without releasing the first clave."""
+    servicio, _esperas = _servicio(CANTIDAD_BOXES=2)
+
+    primero = servicio.asignar("PAC-1", "clave-1")
+    servicio.asignar("PAC-2", "clave-2")
+    tercero = servicio.asignar("PAC-3", "clave-3")
+    repetido = servicio.asignar("PAC-1", "clave-1")
+
+    assert primero.box == "BOX-1"
+    assert tercero.box == "BOX-1"
+    assert repetido.box == "BOX-1"
+    assert repetido.paciente_id == "PAC-1"
+
+
 def test_should_return_box_1_when_first_clave_succeeds() -> None:
     """Verify the first successful clave receives BOX-1 and one stored row."""
     servicio, _esperas = _servicio()

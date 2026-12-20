@@ -16,8 +16,11 @@ from urgencia.infraestructura.persistencia.bd import aplicar_migraciones
 from urgencia.infraestructura.persistencia.repositorio import RepositorioSQLite
 
 
-def test_should_expose_autonomous_evaluation_defaults_in_config(tmp_path: Path) -> None:
+def test_should_expose_autonomous_evaluation_defaults_in_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """UrgenciaConfig provides valid defaults and rejects non-positive intervals."""
+    monkeypatch.delenv("EVALUACION_AUTONOMA_HABILITADA", raising=False)
     config = UrgenciaConfig(URGENCIA_BD=tmp_path / "test.db")
     assert config.EVALUACION_INTERVALO_SEG == 10.0
     assert config.EVALUACION_AUTONOMA_HABILITADA is True

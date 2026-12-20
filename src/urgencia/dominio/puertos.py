@@ -200,6 +200,10 @@ class Repositorio(Protocol):
         """Return the parent assignment row for clave, if any."""
         ...
 
+    def buscar_box_activo(self, box: str) -> AsignacionBoxRegistro | None:
+        """Return the BOX_ASIGNADO row that holds box, if any."""
+        ...
+
     def reclamar_asignacion_box(
         self,
         clave: str,

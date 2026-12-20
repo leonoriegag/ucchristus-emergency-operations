@@ -105,10 +105,10 @@ The system SHALL allow a new command to claim an `EN_CURSO` row whose `en_curso_
 - **THEN** the next command for that episode calls the bed system with the same `clave` and the next `numero_intento`
 
 ### Requirement: Successful close stores one box
-When the bed call returns a non-empty `box` and `asignacion_box.box` is null, the system SHALL set both assignment and patient box state to `BOX_ASIGNADO`, store that `box`, clear `ultimo_error`, leave `paciente.estado` as `EN_COLA`, append one `cambio_estado` row, and return HTTP 201.
+When the bed call returns a non-empty `box`, `asignacion_box.box` is null, and no other row has `estado` `BOX_ASIGNADO` for that label, the system SHALL set both assignment and patient box state to `BOX_ASIGNADO`, store that `box`, clear `ultimo_error`, leave `paciente.estado` as `EN_COLA`, append one `cambio_estado` row, and return HTTP 201. An occupied label MUST NOT be confirmed on the claimant.
 
 #### Scenario: First success returns 201
-- **WHEN** the bed system returns `box` `BOX-3` for `clave` `box:PAC-201:EV-0005` and no `box` is stored yet
+- **WHEN** the bed system returns `box` `BOX-3` for `clave` `box:PAC-201:EV-0005`, no `box` is stored yet, and no other row holds `BOX-3` as `BOX_ASIGNADO`
 - **THEN** `paciente.estado` is `EN_COLA`, `estado_box` is `BOX_ASIGNADO`, `box` is `BOX-3`, and the response is HTTP 201 with `estado` `asignado`
 
 #### Scenario: Box audit row shares the close transaction
@@ -116,8 +116,12 @@ When the bed call returns a non-empty `box` and `asignacion_box.box` is null, th
 - **THEN** `cambio_estado` contains `tipo` `box`, `desde` `SIN_ASIGNAR`, `hasta` `BOX_ASIGNADO`, `causa_tipo` `comando`, and `causa_id` equal to the `clave`
 
 #### Scenario: CA5 records one box after two transient failures
-- **WHEN** the first two attempts are HTTP 503 and the third returns `BOX-1` for the same `clave`
+- **WHEN** the first two attempts are HTTP 503 and the third returns `BOX-1` for the same `clave`, and no other row holds `BOX-1` as `BOX_ASIGNADO`
 - **THEN** one `box` is stored, three attempts share that `clave`, the patient stays `EN_COLA` with `BOX_ASIGNADO`, and the simulator lists that `clave` once
+
+#### Scenario: An occupied label is not a successful close
+- **WHEN** the bed system returns a non-empty `box`, the claimant's `asignacion_box.box` is null, and another row already has `estado` `BOX_ASIGNADO` for that label
+- **THEN** the response is not HTTP 201 and the claimant's `paciente.box` and `asignacion_box.box` stay null
 
 ### Requirement: Failure stays pending in queue
 When the bed call ends without a `box` because retries are exhausted or the outcome is non-retryable, and the patient is still `EN_COLA`, the system SHALL set `estado_box` and `asignacion_box.estado` to `PENDIENTE_DE_BOX`, leave priority fields unchanged, append `cambio_estado` only if `estado_box` changed, store at most one `pendiente_de_box` alert for the episode, and return HTTP 200.
