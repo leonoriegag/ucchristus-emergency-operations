@@ -18,8 +18,11 @@ from urgencia.dominio.modelos import (
     ResultadoRecepcion,
 )
 from urgencia.dominio.puertos import (
+    AsignacionBoxRegistro,
     AsignacionExterna,
+    ConflictoIntegridadError,
     EstadoIntentoCamas,
+    IntentoAsignacionRegistro,
     Repositorio,
     ResultadoAsignacionCamas,
 )
@@ -64,6 +67,14 @@ class RepositorioEnMemoria:
         self._cambios: list[CambioEstadoDominio] = []
         self._alertas: dict[str, AlertaDominio] = {}
         self._eventos_recibidos: list[EventoRecibidoRegistro] = []
+        self._asignaciones: dict[str, AsignacionBoxRegistro] = {}
+        self._intentos: list[IntentoAsignacionRegistro] = []
+        self._en_transaccion = False
+
+    @property
+    def en_transaccion(self) -> bool:
+        """Whether a write unit of work is currently open (test spy)."""
+        return self._en_transaccion
 
     def ejecutar_en_transaccion(self, fn: Callable[[Repositorio], T]) -> T:
         """Execute callback atomically, rolling back state on exception."""
@@ -72,6 +83,9 @@ class RepositorioEnMemoria:
         snap_cambios = deepcopy(self._cambios)
         snap_alertas = deepcopy(self._alertas)
         snap_eventos = deepcopy(self._eventos_recibidos)
+        snap_asignaciones = deepcopy(self._asignaciones)
+        snap_intentos = deepcopy(self._intentos)
+        self._en_transaccion = True
         try:
             return fn(self)
         except BaseException:
@@ -80,7 +94,11 @@ class RepositorioEnMemoria:
             self._cambios = snap_cambios
             self._alertas = snap_alertas
             self._eventos_recibidos = snap_eventos
+            self._asignaciones = snap_asignaciones
+            self._intentos = snap_intentos
             raise
+        finally:
+            self._en_transaccion = False
 
     def obtener_reloj_dominio(self) -> datetime | None:
         """Return the stored domain clock timestamp."""
@@ -210,6 +228,74 @@ class RepositorioEnMemoria:
         ]
         filtradas.sort(key=lambda a: (a.emitida_en, a.id), reverse=True)
         return len(filtradas), filtradas[:limit]
+
+    def asegurar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Insert a parent assignment row if missing."""
+        existente = self._asignaciones.get(clave)
+        if existente is not None:
+            if existente.paciente_id != paciente_id or existente.episodio != episodio:
+                raise ConflictoIntegridadError(
+                    f"asignacion_box {clave} belongs to "
+                    f"{existente.paciente_id}/{existente.episodio}",
+                    codigo="conflicto_clave",
+                )
+            return existente
+        for fila in self._asignaciones.values():
+            if fila.paciente_id == paciente_id and fila.episodio == episodio:
+                raise ConflictoIntegridadError(
+                    f"UNIQUE constraint failed: asignacion_box.paciente_id, "
+                    f"asignacion_box.episodio ({paciente_id}, {episodio})",
+                    codigo="conflicto_episodio",
+                )
+        fila = AsignacionBoxRegistro(
+            clave=clave,
+            paciente_id=paciente_id,
+            episodio=episodio,
+            estado="EN_CURSO",
+            box=None,
+            total_intentos=0,
+            ultimo_error=None,
+            en_curso_desde=en_curso_desde,
+        )
+        self._asignaciones[clave] = fila
+        return fila
+
+    def registrar_intento_asignacion(self, intento: IntentoAsignacionRegistro) -> None:
+        """Append an attempt and update parent counters without writing box."""
+        self._intentos.append(intento)
+        padre = self._asignaciones.get(intento.clave)
+        if padre is None:
+            raise KeyError(f"Missing asignacion_box for clave {intento.clave}")
+        ultimo_error = (
+            None if intento.resultado is EstadoIntentoCamas.OK else intento.resultado.value
+        )
+        self._asignaciones[intento.clave] = AsignacionBoxRegistro(
+            clave=padre.clave,
+            paciente_id=padre.paciente_id,
+            episodio=padre.episodio,
+            estado=padre.estado,
+            box=padre.box,
+            total_intentos=padre.total_intentos + 1,
+            ultimo_error=ultimo_error if ultimo_error is not None else padre.ultimo_error,
+            en_curso_desde=padre.en_curso_desde,
+        )
+
+    def listar_intentos_asignacion(self, clave: str) -> list[IntentoAsignacionRegistro]:
+        """Return attempts for clave ordered by numero_intento."""
+        return sorted(
+            [i for i in self._intentos if i.clave == clave],
+            key=lambda i: i.numero_intento,
+        )
+
+    def obtener_asignacion_box(self, clave: str) -> AsignacionBoxRegistro | None:
+        """Return the parent assignment row if present."""
+        return self._asignaciones.get(clave)
 
 
 class ConectorCamasFalso:

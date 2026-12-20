@@ -36,8 +36,8 @@ Copy `.env.example` to `.env` and adjust values as needed. All settings are vali
 |---|---|---|
 | `URGENCIA_BD` | `data/urgencia.db` | Path to the SQLite database file |
 | `URL_CAMAS` | `http://localhost:8001` | Base URL of the Simulated Bed System |
-| `CAMAS_TIMEOUT_SEG` | `3` | Maximum wait time per bed-system HTTP attempt (R5) |
-| `CAMAS_REINTENTOS_MAX` | `2` | Maximum retries after initial attempt (R5) |
+| `CAMAS_TIMEOUT_SEG` | `3` | Maximum wait time per bed-system HTTP attempt (R5). Applied by `ConectorCamasHTTP`. |
+| `CAMAS_REINTENTOS_MAX` | `2` | Extra retries after the first attempt (R5). Owned by `ejecutar_llamadas_asignacion_resiliente`, not by the HTTP adapter. Same `clave` on every attempt; each attempt is stored in `intento_asignacion` after the HTTP call (outside the SQLite write transaction). |
 | `RUTA_TIEMPOS_OBJETIVO` | `05_urgencia/tiempos_objetivo.json` | Target wait-time configuration by category (R2) |
 | `SATURACION_UMBRAL_C3` | `5` | Minimum effective C3 waiting count for saturation alert (R7) |
 | `SATURACION_VENTANA_MIN` | `60` | Rolling cooldown window in minutes for saturation alerts (R7) |
@@ -116,10 +116,12 @@ pytest
 ```bash
 pytest tests/unitarios/          # Pure domain rules (no DB, no network)
 pytest tests/integracion/        # HTTP contract + SQLite transactions
-pytest tests/conector/           # Bed connector timeouts, retries, idempotency
+pytest tests/conector/           # Single-attempt adapter + application retries (MockTransport)
 pytest tests/simulador/          # Bed simulator contract & fault injection
 pytest tests/extremo_a_extremo/  # CA1–CA6, full dataset, and out-of-order events
 ```
+
+Retries for the bed system are application-owned (`src/urgencia/aplicacion/asignacion_camas.py`). Each HTTP attempt is appended to `intento_asignacion` with a monotonic `numero_intento` per `clave`; `total_intentos` increments and is not reset on a later command. Persistence integrity on the assignment parent is classified (`paciente_desconocido`, `conflicto_episodio`, `conflicto_clave`); other SQLite uniqueness failures stay unclassified. The use case raises `transaccion_abierta` if invoked inside `ejecutar_en_transaccion` — `HU-05-02` must keep HTTP outside reserve/close transactions. `POST /asignaciones-box` is not implemented until `HU-05-02`. A successful HTTP `box` is returned on the use-case DTO only; `asignacion_box.box` stays null until the close phase.
 
 ### Coverage & Linting
 

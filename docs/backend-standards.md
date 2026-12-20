@@ -71,7 +71,7 @@ The backend is a **single-process modular monolith** (`urgencia`) accompanied by
 | `src/urgencia/dominio/` | Pure core | State machine (R1), wait targets (R2), queue ordering (R3), escalation (R4), saturation (R7), reference-time evaluation | Perform I/O, DB access, or read wall clock |
 | `src/urgencia/dominio/puertos.py` | Interfaces | `Repositorio`, `ConectorCamas`, `Reloj` protocols/ABCs | Contain concrete implementations |
 | `src/urgencia/infraestructura/persistencia/` | Output adapter | Execute SQLite reads/writes in transactions; run migrations | Enforce business rules |
-| `src/urgencia/infraestructura/camas/` | Output adapter | Call `POST /asignar` with timeout, retries, and idempotency key; log attempts | Select which patient gets a box |
+| `src/urgencia/infraestructura/camas/` | Output adapter | Call `POST /asignar` once with per-attempt timeout and classify the outcome | Retry, persist attempts, or select which patient gets a box |
 | `src/urgencia/infraestructura/registro.py` | Infrastructure | Structured JSON logging and metric helpers | — |
 | `src/simulador_camas/` | Separate app | Implement bed contract (`05_urgencia/sistema_camas_simulado.md`) with seed, fast mode, and `/control` | Track patient clinical state |
 
@@ -206,15 +206,17 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 - Expose OpenAPI documentation at `/docs`.
 - Keep all endpoints documented in [API Specification](./api-spec.yml).
 
-### Resilient Bed System Connector (`infraestructura/camas/`)
+### Resilient Bed System Connector (`infraestructura/camas/` + `aplicacion/asignacion_camas.py`)
 - **Contract** (`05_urgencia/sistema_camas_simulado.md`): `POST /asignar` (`{"paciente_id", "clave"}` -> `{"paciente_id", "box"}`), latency 0–6 s, HTTP 503 ~20% of the time, idempotent by `clave`. The simulator rotates labels `BOX-1` through `BOX-{CANTIDAD_BOXES}` (default 8) and does not release boxes or report exhaustion (architecture D10).
-- **Connector Policy (R5, R6, CA5, CA6)**:
-  - Per-attempt timeout: `CAMAS_TIMEOUT_SEG` (default `3` s).
-  - Retries: up to `CAMAS_REINTENTOS_MAX` (default `2`, i.e., 3 attempts total; max ~9 s per command) on timeout, connection error, or HTTP 5xx.
-  - Do **not** retry on HTTP 4xx or 200 without `box`; transition to `PENDIENTE_DE_BOX` with specific `ultimo_error`.
+- **Adapter (`ConectorCamasHTTP`)**: one `POST /asignar` per `asignar_box` call, timeout `CAMAS_TIMEOUT_SEG` (default `3` s), classified outcome (`ok`, `timeout`, `error_conexion`, `http_503`, `http_5xx`, `http_4xx`, `respuesta_invalida`).
+- **Application policy (`ejecutar_llamadas_asignacion_resiliente`, HU-05-01, R5)**:
+  - Retries: up to `CAMAS_REINTENTOS_MAX` (default `2`, i.e., 3 attempts total; max ~9 s per command) on timeout, connection error, or HTTP 5xx. No backoff and no circuit breaker (D9).
+  - Do **not** retry on HTTP 4xx or `respuesta_invalida`.
   - Reuse the exact same `clave` across all attempts.
-  - Record every HTTP attempt in `intento_asignacion`.
-  - If the bed system returns a different `box` for an already-known `clave`, preserve the original box and emit an `inconsistencia_camas` alert.
+  - Record every HTTP attempt in `intento_asignacion` after the call, never inside an open write transaction. `numero_intento` is append-only per `clave`; `total_intentos` increments by one per row.
+  - Refuse invocation while `Repositorio.en_transaccion` is true (`transaccion_abierta`). Classify assignment-parent integrity only: missing patient as `paciente_desconocido`, a second `clave` for the same episode as `conflicto_episodio`, and `clave` reuse with a mismatched patient/episode as `conflicto_clave`.
+  - Do **not** close episode/`estado_box` to `BOX_ASIGNADO` or `PENDIENTE_DE_BOX` in this use case (`HU-05-02`).
+  - If the bed system later returns a different `box` for an already-known `clave`, preserve the original box and emit an `inconsistencia_camas` alert (`HU-05-02` / `HU-05-03`).
 
 ### Three-Phase Box Assignment (No External I/O in DB Transactions)
 1. **Reserve** (short write transaction): Verify patient is `EN_COLA`, insert/update `asignacion_box` to `EN_CURSO`.

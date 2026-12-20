@@ -108,6 +108,21 @@ def test_should_return_ok_when_calling_salud_endpoint(tmp_path: Path) -> None:
     }
 
 
+def test_should_return_404_when_posting_asignaciones_box(tmp_path: Path) -> None:
+    """HU-05-01 must not expose POST /asignaciones-box (deferred to HU-05-02)."""
+    from fastapi.testclient import TestClient
+
+    from urgencia.api.app import create_app
+    from urgencia.config import UrgenciaConfig
+
+    app = create_app(UrgenciaConfig(_env_file=None, URGENCIA_BD=tmp_path / "smoke.db"))
+    client = TestClient(app)
+
+    response = client.post("/asignaciones-box", json={"paciente_id": "PAC-201"})
+
+    assert response.status_code == 404
+
+
 def test_should_start_simulador_camas_app_when_initialized() -> None:
     """Verify simulador_camas FastAPI app boots and serves OpenAPI docs."""
     from fastapi.testclient import TestClient

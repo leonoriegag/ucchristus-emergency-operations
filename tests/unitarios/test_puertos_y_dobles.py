@@ -85,6 +85,10 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
             return datetime(2026, 12, 17, 11, 5)
 
     class _DummyRepo:
+        @property
+        def en_transaccion(self) -> bool:
+            return False
+
         def ejecutar_en_transaccion(self, fn):  # type: ignore[no-untyped-def]
             return fn(self)
 
@@ -128,6 +132,21 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
         ):
             _ = (tipo, paciente_id, desde, hasta, limit)
             return 0, []
+
+        def asegurar_asignacion_box(self, clave, paciente_id, episodio, en_curso_desde):  # type: ignore[no-untyped-def]
+            _ = (clave, paciente_id, episodio, en_curso_desde)
+            return None
+
+        def registrar_intento_asignacion(self, intento) -> None:  # type: ignore[no-untyped-def]
+            _ = intento
+
+        def listar_intentos_asignacion(self, clave: str):  # type: ignore[no-untyped-def]
+            _ = clave
+            return []
+
+        def obtener_asignacion_box(self, clave: str):  # type: ignore[no-untyped-def]
+            _ = clave
+            return None
 
     class _DummyCamas:
         def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
