@@ -207,7 +207,7 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 - Keep all endpoints documented in [API Specification](./api-spec.yml).
 
 ### Resilient Bed System Connector (`infraestructura/camas/`)
-- **Contract** (`05_urgencia/sistema_camas_simulado.md`): `POST /asignar` (`{"paciente_id", "clave"}` -> `{"paciente_id", "box"}`), latency 0–6 s, HTTP 503 ~20% of the time, idempotent by `clave`.
+- **Contract** (`05_urgencia/sistema_camas_simulado.md`): `POST /asignar` (`{"paciente_id", "clave"}` -> `{"paciente_id", "box"}`), latency 0–6 s, HTTP 503 ~20% of the time, idempotent by `clave`. The simulator rotates labels `BOX-1` through `BOX-{CANTIDAD_BOXES}` (default 8) and does not release boxes or report exhaustion (architecture D10).
 - **Connector Policy (R5, R6, CA5, CA6)**:
   - Per-attempt timeout: `CAMAS_TIMEOUT_SEG` (default `3` s).
   - Retries: up to `CAMAS_REINTENTOS_MAX` (default `2`, i.e., 3 attempts total; max ~9 s per command) on timeout, connection error, or HTTP 5xx.

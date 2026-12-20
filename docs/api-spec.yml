@@ -335,7 +335,13 @@ paths:
   /asignar:
     post:
       summary: Assign a box (Bed Simulator contract)
-      description: Simulated Bed System endpoint (`http://localhost:8001/asignar`). Latency 0–6s, HTTP 503 ~20%, idempotent by `clave`.
+      description: >
+        Simulated Bed System endpoint (`http://localhost:8001/asignar`).
+        Each new attempt waits 0–6s and returns HTTP 503 about 20% of the time.
+        HTTP 503 does not store the `clave`. A stored `clave` returns the same
+        `paciente_id` and `box`. Labels rotate through `BOX-1`..`BOX-{CANTIDAD_BOXES}`
+        and then wrap. There is no release operation and no exhaustion error.
+        A repeated box id is label reuse, not proof that a box was freed.
       tags:
         - Bed Simulator
       requestBody:
@@ -367,12 +373,22 @@ paths:
                   box:
                     type: string
                     example: BOX-3
+        '422':
+          description: Body is not a JSON object or `paciente_id`/`clave` is missing or blank
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: solicitud_invalida
         '503':
-          description: Simulated transient bed system failure
+          description: Simulated transient failure. The `clave` is not stored and the pool does not advance.
 
   /estado:
     get:
-      summary: List box assignments made by the simulator (Bed Simulator contract)
+      summary: List successful box assignments in storage order (Bed Simulator contract)
       tags:
         - Bed Simulator
       responses:
@@ -398,6 +414,12 @@ paths:
   /control:
     post:
       summary: Configure deterministic faults/latency for automated tests (Bed Simulator)
+      description: >
+        Applies only properties present in the body. `fallos_consecutivos` sets how
+        many following new attempts return HTTP 503 without storing a `clave`.
+        `retardo_seg` forces that wait in seconds before fast mode divides it by 10.
+        JSON null clears the delay. Omitting a property leaves it unchanged.
+        Control does not consume the random seed, and a stored `clave` ignores it.
       tags:
         - Bed Simulator
       requestBody:
@@ -413,9 +435,34 @@ paths:
                 retardo_seg:
                   type: number
                   minimum: 0
+                  nullable: true
       responses:
         '200':
-          description: Simulator control state updated
+          description: Remaining forced failures and the current delay override (`null` when random)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - fallos_consecutivos
+                  - retardo_seg
+                properties:
+                  fallos_consecutivos:
+                    type: integer
+                    minimum: 0
+                  retardo_seg:
+                    type: number
+                    nullable: true
+        '422':
+          description: A present control value is below its minimum
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: solicitud_invalida
 
 components:
   schemas:

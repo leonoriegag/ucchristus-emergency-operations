@@ -254,3 +254,60 @@ def test_should_parse_dict_asignaciones_and_wrap_errors_on_consultar_estado() ->
         with pytest.raises(ErrorConectorCamas) as exc_info:
             conector_err.consultar_estado()
         assert exc_info.value.codigo == expected_code
+
+
+class _TransporteASGISincrono(httpx.BaseTransport):
+    """Run httpx.ASGITransport from the synchronous bed connector."""
+
+    def __init__(self, app: object) -> None:
+        self._transporte = httpx.ASGITransport(app=app)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        import anyio
+
+        async def enviar() -> httpx.Response:
+            respuesta = await self._transporte.handle_async_request(request)
+            cuerpo = await respuesta.aread()
+            return httpx.Response(
+                status_code=respuesta.status_code,
+                headers=respuesta.headers,
+                content=cuerpo,
+            )
+
+        return anyio.run(enviar)
+
+
+def test_should_keep_one_assignment_when_connector_calls_simulator_app() -> None:
+    """Verify ConectorCamasHTTP sees one box for a repeated clave on the real simulator."""
+    from simulador_camas.app import create_app
+    from simulador_camas.config import SimuladorConfig
+
+    app = create_app(
+        SimuladorConfig(
+            _env_file=None,
+            SEMILLA=1,
+            PROB_FALLO=0.0,
+            LATENCIA_MAX_SEG=0.0,
+            MODO_RAPIDO=False,
+            CANTIDAD_BOXES=8,
+        ),
+        dormir=lambda _segundos: None,
+    )
+    conector = ConectorCamasHTTP(
+        base_url="http://simulador",
+        timeout_seg=3.0,
+        transport=_TransporteASGISincrono(app),
+    )
+
+    primero = conector.asignar_box("PAC-201", "clave-a")
+    segundo = conector.asignar_box("PAC-201", "clave-a")
+    estado = conector.consultar_estado()
+
+    assert primero.estado == EstadoIntentoCamas.OK
+    assert primero.box == "BOX-1"
+    assert segundo.estado == EstadoIntentoCamas.OK
+    assert segundo.box == "BOX-1"
+    assert len(estado) == 1
+    assert estado[0].clave == "clave-a"
+    assert estado[0].paciente_id == "PAC-201"
+    assert estado[0].box == "BOX-1"
