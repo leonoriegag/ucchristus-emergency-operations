@@ -279,7 +279,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/AsignacionBoxResponse'
         '200':
-          description: Patient marked `pendiente_de_box` after retries exhausted or already had a box assigned
+          description: >
+            Patient marked `pendiente_de_box` after retries exhausted, an already
+            stored box returned, or `ultimo_error` `box_ocupado` when the returned
+            label is already `BOX_ASIGNADO` to another episode. The assignment body
+            does not include the occupying patient.
           content:
             application/json:
               schema:
@@ -707,6 +711,9 @@ components:
         ultimo_error:
           type: string
           nullable: true
+          description: >
+            Null when `estado` is `asignado`. `box_ocupado` when a newly returned
+            label is already `BOX_ASIGNADO` to another episode.
 
     MetricasResponse:
       type: object

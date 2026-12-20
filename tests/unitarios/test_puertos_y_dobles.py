@@ -148,6 +148,10 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
             _ = clave
             return None
 
+        def buscar_box_activo(self, box: str):  # type: ignore[no-untyped-def]
+            _ = box
+            return None
+
         def reclamar_asignacion_box(self, clave, paciente_id, episodio, en_curso_desde):  # type: ignore[no-untyped-def]
             _ = (clave, paciente_id, episodio, en_curso_desde)
             return None
@@ -360,3 +364,23 @@ def test_should_persist_episode_and_state_change_audit_in_memory_and_rollback() 
         pass
 
     assert len(repo._cambios) == 2
+
+
+def test_should_reject_second_active_box_in_memory() -> None:
+    """The in-memory close refuses a second BOX_ASIGNADO row for one label."""
+    import pytest
+
+    from tests.dobles import RepositorioEnMemoria
+    from urgencia.dominio.puertos import ConflictoIntegridadError
+
+    repo = RepositorioEnMemoria()
+    momento = datetime(2026, 12, 16, 11, 0)
+    repo.reclamar_asignacion_box("box:PAC-A:EV-A", "PAC-A", 1, momento)
+    repo.actualizar_cierre_asignacion("box:PAC-A:EV-A", "BOX_ASIGNADO", "BOX-1", None)
+    repo.reclamar_asignacion_box("box:PAC-B:EV-B", "PAC-B", 1, momento)
+
+    activo = repo.buscar_box_activo("BOX-1")
+    assert activo is not None
+    assert activo.clave == "box:PAC-A:EV-A"
+    with pytest.raises(ConflictoIntegridadError, match="asignacion_box.box"):
+        repo.actualizar_cierre_asignacion("box:PAC-B:EV-B", "BOX_ASIGNADO", "BOX-1", None)

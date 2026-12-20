@@ -10,7 +10,14 @@ import pytest
 
 from tests.dobles import ConectorCamasFalso, RelojFijo
 from urgencia.aplicacion.asignar_box import ErrorAsignarBox, asignar_box
-from urgencia.dominio.modelos import EpisodioPaciente, EstadoBox, EstadoEpisodio, TiemposObjetivo
+from urgencia.aplicacion.procesar_evento import procesar_evento_dict
+from urgencia.dominio.modelos import (
+    EpisodioPaciente,
+    EstadoBox,
+    EstadoEpisodio,
+    ResultadoRecepcion,
+    TiemposObjetivo,
+)
 from urgencia.dominio.puertos import (
     EstadoIntentoCamas,
     IntentoAsignacionRegistro,
@@ -265,3 +272,287 @@ class _ConectorTrasBarrera:
 
     def consultar_estado(self) -> list[object]:
         return []
+
+
+class _ConectorEtiquetaFija:
+    """Return one label after both callers have reserved."""
+
+    def __init__(self, barrera: threading.Barrier, box: str) -> None:
+        self._barrera = barrera
+        self._box = box
+
+    def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
+        self._barrera.wait(timeout=5)
+        return ResultadoAsignacionCamas(
+            estado=EstadoIntentoCamas.OK,
+            paciente_id=paciente_id,
+            clave=clave,
+            box=self._box,
+            codigo_http=200,
+            latencia_ms=1,
+        )
+
+    def consultar_estado(self) -> list[object]:
+        return []
+
+
+def _aceptar(repo: RepositorioSQLite, evento: dict[str, object]) -> None:
+    resultado = procesar_evento_dict(evento, repo, RelojFijo(AHORA))
+    assert resultado.resultado is ResultadoRecepcion.ACEPTADO
+
+
+def test_should_keep_one_active_holder_when_two_episodes_receive_same_label(
+    tmp_path: Path,
+) -> None:
+    """Overlapping closes confirm one BOX-1 and leave the other box_ocupado."""
+    db_path, repo, _version = _repo(tmp_path)
+    repo.guardar_episodio(_episodio("PAC-A", "EV-A"))
+    repo.guardar_episodio(_episodio("PAC-B", "EV-B"))
+    listo = threading.Barrier(3)
+    camas = _ConectorEtiquetaFija(listo, "BOX-1")
+
+    def _asignar(paciente_id: str) -> str:
+        resultado = asignar_box(
+            RepositorioSQLite(db_path),
+            camas,
+            RelojFijo(AHORA),
+            OBJETIVOS,
+            paciente_id=paciente_id,
+        )
+        return f"{resultado.estado}:{resultado.ultimo_error}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        primero = pool.submit(_asignar, "PAC-A")
+        segundo = pool.submit(_asignar, "PAC-B")
+        listo.wait(timeout=5)
+        estados = {primero.result(timeout=5), segundo.result(timeout=5)}
+
+    assert estados == {"asignado:None", "pendiente_de_box:box_ocupado"}
+    with sqlite3.connect(db_path) as conn:
+        activos = conn.execute(
+            "SELECT COUNT(*) FROM asignacion_box WHERE estado = 'BOX_ASIGNADO' AND box = 'BOX-1'"
+        ).fetchone()
+    assert activos is not None
+    assert int(activos[0]) == 1
+
+
+def test_should_leave_one_row_when_same_episode_is_claimed_concurrently(
+    tmp_path: Path,
+) -> None:
+    """Two commands for one episode keep a single clave."""
+    db_path, repo, _version = _repo(tmp_path)
+    repo.guardar_episodio(_episodio("PAC-201", "EV-0005"))
+    camas = ConectorCamasFalso()
+
+    def _asignar() -> str:
+        try:
+            asignar_box(
+                RepositorioSQLite(db_path),
+                camas,
+                RelojFijo(AHORA),
+                OBJETIVOS,
+                paciente_id="PAC-201",
+            )
+        except ErrorAsignarBox as exc:
+            return exc.codigo
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codigos = {pool.submit(_asignar).result(timeout=5) for _ in range(2)}
+
+    assert "ok" in codigos
+    with sqlite3.connect(db_path) as conn:
+        claves = [row[0] for row in conn.execute("SELECT clave FROM asignacion_box")]
+    assert claves == ["box:PAC-201:EV-0005"]
+
+
+def test_should_reject_second_active_box_row(tmp_path: Path) -> None:
+    """SQLite rejects a second BOX_ASIGNADO row for the same label."""
+    db_path, repo, _version = _repo(tmp_path)
+    repo.guardar_episodio(_episodio("PAC-A", "EV-A"))
+    repo.guardar_episodio(_episodio("PAC-B", "EV-B"))
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO asignacion_box (
+                clave, paciente_id, episodio, estado, box, total_intentos
+            ) VALUES ('box:PAC-A:EV-A', 'PAC-A', 1, 'BOX_ASIGNADO', 'BOX-1', 1)
+            """
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO asignacion_box (
+                    clave, paciente_id, episodio, estado, box, total_intentos
+                ) VALUES ('box:PAC-B:EV-B', 'PAC-B', 1, 'BOX_ASIGNADO', 'BOX-1', 1)
+                """
+            )
+
+
+@pytest.mark.parametrize("tipo", ["alta", "hospitalizacion"])
+def test_should_keep_assignment_row_when_episode_is_discharged(tmp_path: Path, tipo: str) -> None:
+    """Clinical closure does not rewrite the active assignment row."""
+    db_path, repo, _version = _repo(tmp_path)
+    repo.guardar_episodio(_episodio("PAC-201", "EV-0005"))
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO asignacion_box (
+                clave, paciente_id, episodio, estado, box, total_intentos
+            ) VALUES ('box:PAC-201:EV-0005', 'PAC-201', 1, 'BOX_ASIGNADO', 'BOX-1', 1)
+            """
+        )
+        conn.commit()
+    _aceptar(
+        repo,
+        {
+            "event_id": "EV-CIERRE",
+            "paciente_id": "PAC-201",
+            "tipo": tipo,
+            "fecha_hora": "2026-12-16T11:00",
+        },
+    )
+    with sqlite3.connect(db_path) as conn:
+        fila = conn.execute(
+            "SELECT estado, box, episodio FROM asignacion_box WHERE clave = 'box:PAC-201:EV-0005'"
+        ).fetchone()
+    assert fila == ("BOX_ASIGNADO", "BOX-1", 1)
+
+
+def test_should_keep_old_label_occupied_after_reentry(tmp_path: Path) -> None:
+    """A new episode does not inherit or free the previous active box."""
+    _db_path, repo, _version = _repo(tmp_path)
+    for evento in (
+        {
+            "event_id": "EV-L1",
+            "paciente_id": "PAC-201",
+            "tipo": "llegada",
+            "fecha_hora": "2026-12-16T10:00",
+        },
+        {
+            "event_id": "EV-T1",
+            "paciente_id": "PAC-201",
+            "tipo": "triage",
+            "fecha_hora": "2026-12-16T10:05",
+            "categoria": 3,
+        },
+    ):
+        _aceptar(repo, evento)
+    asignar_box(
+        repo,
+        ConectorCamasFalso(guion=[_ok("PAC-201", "box:PAC-201:EV-T1", "BOX-1")]),
+        RelojFijo(AHORA),
+        OBJETIVOS,
+        paciente_id="PAC-201",
+    )
+    for evento in (
+        {
+            "event_id": "EV-ALTA",
+            "paciente_id": "PAC-201",
+            "tipo": "alta",
+            "fecha_hora": "2026-12-16T11:00",
+        },
+        {
+            "event_id": "EV-L2",
+            "paciente_id": "PAC-201",
+            "tipo": "llegada",
+            "fecha_hora": "2026-12-16T12:00",
+        },
+        {
+            "event_id": "EV-T2",
+            "paciente_id": "PAC-201",
+            "tipo": "triage",
+            "fecha_hora": "2026-12-16T12:05",
+            "categoria": 4,
+        },
+    ):
+        _aceptar(repo, evento)
+
+    ocupado = asignar_box(
+        repo,
+        ConectorCamasFalso(guion=[_ok("PAC-201", "box:PAC-201:EV-T2", "BOX-1")]),
+        RelojFijo(datetime(2026, 12, 16, 12, 10)),
+        OBJETIVOS,
+        paciente_id="PAC-201",
+    )
+    assert ocupado.estado == "pendiente_de_box"
+    assert ocupado.ultimo_error == "box_ocupado"
+    assert ocupado.clave == "box:PAC-201:EV-T2"
+    with sqlite3.connect(_db_path) as conn:
+        anterior = conn.execute(
+            """
+            SELECT estado, box FROM asignacion_box
+            WHERE paciente_id = 'PAC-201' AND episodio = 1
+            """
+        ).fetchone()
+    assert anterior == ("BOX_ASIGNADO", "BOX-1")
+
+
+def test_should_confirm_free_label_on_first_response_for_new_clave(tmp_path: Path) -> None:
+    """The first response for a new clave may confirm a label episode 1 does not hold."""
+    _db_path, repo, _version = _repo(tmp_path)
+    for evento in (
+        {
+            "event_id": "EV-L1",
+            "paciente_id": "PAC-201",
+            "tipo": "llegada",
+            "fecha_hora": "2026-12-16T10:00",
+        },
+        {
+            "event_id": "EV-T1",
+            "paciente_id": "PAC-201",
+            "tipo": "triage",
+            "fecha_hora": "2026-12-16T10:05",
+            "categoria": 3,
+        },
+    ):
+        _aceptar(repo, evento)
+    asignar_box(
+        repo,
+        ConectorCamasFalso(guion=[_ok("PAC-201", "box:PAC-201:EV-T1", "BOX-1")]),
+        RelojFijo(AHORA),
+        OBJETIVOS,
+        paciente_id="PAC-201",
+    )
+    for evento in (
+        {
+            "event_id": "EV-ALTA",
+            "paciente_id": "PAC-201",
+            "tipo": "alta",
+            "fecha_hora": "2026-12-16T11:00",
+        },
+        {
+            "event_id": "EV-L2",
+            "paciente_id": "PAC-201",
+            "tipo": "llegada",
+            "fecha_hora": "2026-12-16T12:00",
+        },
+        {
+            "event_id": "EV-T2",
+            "paciente_id": "PAC-201",
+            "tipo": "triage",
+            "fecha_hora": "2026-12-16T12:05",
+            "categoria": 4,
+        },
+    ):
+        _aceptar(repo, evento)
+
+    libre = asignar_box(
+        repo,
+        ConectorCamasFalso(guion=[_ok("PAC-201", "box:PAC-201:EV-T2", "BOX-2")]),
+        RelojFijo(datetime(2026, 12, 16, 12, 10)),
+        OBJETIVOS,
+        paciente_id="PAC-201",
+    )
+
+    assert libre.estado == "asignado"
+    assert libre.box == "BOX-2"
+    assert libre.clave == "box:PAC-201:EV-T2"
+    with sqlite3.connect(_db_path) as conn:
+        anterior = conn.execute(
+            """
+            SELECT estado, box FROM asignacion_box
+            WHERE paciente_id = 'PAC-201' AND episodio = 1
+            """
+        ).fetchone()
+    assert anterior == ("BOX_ASIGNADO", "BOX-1")

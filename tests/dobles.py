@@ -297,6 +297,13 @@ class RepositorioEnMemoria:
         """Return the parent assignment row if present."""
         return self._asignaciones.get(clave)
 
+    def buscar_box_activo(self, box: str) -> AsignacionBoxRegistro | None:
+        """Return the active assignment that holds box, if any."""
+        for fila in self._asignaciones.values():
+            if fila.estado == "BOX_ASIGNADO" and fila.box == box:
+                return fila
+        return None
+
     def reclamar_asignacion_box(
         self,
         clave: str,
@@ -363,6 +370,13 @@ class RepositorioEnMemoria:
                 f"asignacion_box missing: {clave}",
                 codigo="conflicto_integridad",
             )
+        if estado == "BOX_ASIGNADO" and box is not None:
+            for otra in self._asignaciones.values():
+                if otra.clave != clave and otra.estado == "BOX_ASIGNADO" and otra.box == box:
+                    raise ConflictoIntegridadError(
+                        f"UNIQUE constraint failed: asignacion_box.box ({box})",
+                        codigo="conflicto_integridad",
+                    )
         fila = AsignacionBoxRegistro(
             clave=padre.clave,
             paciente_id=padre.paciente_id,

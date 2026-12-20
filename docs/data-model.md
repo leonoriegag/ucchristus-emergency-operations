@@ -121,6 +121,7 @@ Tracks box assignment requests per episode, guaranteeing idempotency and single-
 
 **Constraints:**
 - Unique constraint on `(paciente_id, episodio)` (at most one assignment record per episode).
+- Partial unique index `uq_asignacion_box_box_activo` on `asignacion_box(box) WHERE estado = 'BOX_ASIGNADO' AND box IS NOT NULL`. Only `BOX_ASIGNADO` occupies a label. `EN_CURSO`, `PENDIENTE_DE_BOX`, and `ANULADA` do not.
 
 ---
 

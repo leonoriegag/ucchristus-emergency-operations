@@ -15,6 +15,7 @@ from urgencia.dominio.modelos import (
 )
 from urgencia.dominio.puertos import (
     AsignacionBoxRegistro,
+    ConflictoIntegridadError,
     EstadoIntentoCamas,
     IntentoAsignacionRegistro,
     ResultadoAsignacionCamas,
@@ -447,3 +448,313 @@ def test_should_raise_conflicto_episodio_without_calling_beds() -> None:
 
     assert exc.value.codigo == "conflicto_episodio"
     assert camas.llamadas == []
+
+
+def _ocupante_box_1(repo: RepositorioEnMemoria) -> None:
+    triage = datetime(2026, 12, 16, 10, 0)
+    repo.guardar_episodio(
+        _episodio(
+            "PAC-A",
+            2,
+            triage,
+            triage_event_id="EV-A",
+            estado_box=EstadoBox.BOX_ASIGNADO,
+            box="BOX-1",
+        )
+    )
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave="box:PAC-A:EV-A",
+            paciente_id="PAC-A",
+            episodio=1,
+            estado="BOX_ASIGNADO",
+            box="BOX-1",
+            total_intentos=1,
+            ultimo_error=None,
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+
+
+def test_should_leave_claimant_pending_when_returned_label_is_already_active() -> None:
+    """A label already BOX_ASIGNADO to another episode is not confirmed."""
+    repo = RepositorioEnMemoria()
+    repo.actualizar_reloj_dominio(datetime(2026, 12, 16, 10, 0))
+    _ocupante_box_1(repo)
+    repo.guardar_episodio(
+        _episodio("PAC-B", 3, datetime(2026, 12, 16, 10, 0), triage_event_id="EV-B")
+    )
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(guion=[_ok("PAC-B", clave, "BOX-1")])
+
+    resultado = _asignar(repo, camas, paciente_id="PAC-B")
+
+    assert resultado.estado == "pendiente_de_box"  # type: ignore[attr-defined]
+    assert resultado.box is None  # type: ignore[attr-defined]
+    assert resultado.ultimo_error == "box_ocupado"  # type: ignore[attr-defined]
+    assert resultado.clave == clave  # type: ignore[attr-defined]
+    paciente = repo.obtener_episodio("PAC-B")
+    assert paciente is not None
+    assert paciente.estado is EstadoEpisodio.EN_COLA
+    assert paciente.estado_box is EstadoBox.PENDIENTE_DE_BOX
+    assert paciente.box is None
+    fila = repo.obtener_asignacion_box(clave)
+    assert fila is not None
+    assert fila.estado == "PENDIENTE_DE_BOX"
+    assert fila.box is None
+    assert fila.ultimo_error == "box_ocupado"
+    ocupante = repo.obtener_episodio("PAC-A")
+    assert ocupante is not None
+    assert ocupante.estado_box is EstadoBox.BOX_ASIGNADO
+    assert ocupante.box == "BOX-1"
+    assert repo.obtener_asignacion_box("box:PAC-A:EV-A").box == "BOX-1"  # type: ignore[union-attr]
+    alerta = repo._alertas[f"inconsistencia_camas:{clave}:box_ocupado:BOX-1"]
+    assert alerta.tipo == "inconsistencia_camas"
+    assert alerta.datos["paciente_id_ocupante"] == "PAC-A"
+    assert alerta.datos["episodio_ocupante"] == 1
+    assert repo.obtener_reloj_dominio() == datetime(2026, 12, 16, 10, 0)
+    auditoria = [c for c in repo._cambios if c.tipo == "box" and c.paciente_id == "PAC-B"]
+    assert len(auditoria) == 1
+    assert auditoria[0].desde == "SIN_ASIGNAR"
+    assert auditoria[0].hasta == "PENDIENTE_DE_BOX"
+    assert auditoria[0].causa_tipo == "comando"
+    assert auditoria[0].causa_id == clave
+
+
+def test_should_reuse_clave_without_second_alert_when_occupied_label_repeats() -> None:
+    """A second collision keeps the same clave and does not append another alert or audit row."""
+    repo = RepositorioEnMemoria()
+    _ocupante_box_1(repo)
+    repo.guardar_episodio(
+        _episodio("PAC-B", 3, datetime(2026, 12, 16, 10, 0), triage_event_id="EV-B")
+    )
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(
+        guion=[_ok("PAC-B", clave, "BOX-1"), _ok("PAC-B", clave, "BOX-1")]
+    )
+
+    _asignar(repo, camas, paciente_id="PAC-B")
+    cambios = len([c for c in repo._cambios if c.tipo == "box" and c.paciente_id == "PAC-B"])
+    _asignar(repo, camas, paciente_id="PAC-B")
+
+    assert camas.llamadas == [("PAC-B", clave), ("PAC-B", clave)]
+    assert len(repo._alertas) == 1
+    assert f"inconsistencia_camas:{clave}:box_ocupado:BOX-1" in repo._alertas
+    auditoria = [c for c in repo._cambios if c.tipo == "box" and c.paciente_id == "PAC-B"]
+    assert len(auditoria) == cambios
+
+
+def test_should_keep_stored_box_when_returned_label_is_held_by_another() -> None:
+    """A stored box stays confirmed even if the new label is already active elsewhere."""
+    repo = RepositorioEnMemoria()
+    _ocupante_box_1(repo)
+    repo.guardar_episodio(
+        _episodio(
+            "PAC-201",
+            3,
+            datetime(2026, 12, 16, 10, 0),
+            triage_event_id="EV-0005",
+            estado_box=EstadoBox.PENDIENTE_DE_BOX,
+            box="BOX-3",
+        )
+    )
+    clave = "box:PAC-201:EV-0005"
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave=clave,
+            paciente_id="PAC-201",
+            episodio=1,
+            estado="PENDIENTE_DE_BOX",
+            box="BOX-3",
+            total_intentos=1,
+            ultimo_error="timeout",
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+    camas = ConectorCamasFalso(guion=[_ok("PAC-201", clave, "BOX-1")])
+
+    resultado = _asignar(repo, camas, paciente_id="PAC-201")
+
+    assert resultado.estado == "asignado"  # type: ignore[attr-defined]
+    assert resultado.box == "BOX-3"  # type: ignore[attr-defined]
+    assert repo.obtener_episodio("PAC-201").box == "BOX-3"  # type: ignore[union-attr]
+    assert repo.obtener_episodio("PAC-201").estado_box is EstadoBox.BOX_ASIGNADO  # type: ignore[union-attr]
+
+
+def test_should_keep_stored_box_when_that_label_is_already_active() -> None:
+    """The index backstop must not clear a box the row already stored."""
+    repo = RepositorioEnMemoria()
+    repo.guardar_episodio(
+        _episodio(
+            "PAC-C",
+            2,
+            datetime(2026, 12, 16, 10, 0),
+            triage_event_id="EV-C",
+            estado_box=EstadoBox.BOX_ASIGNADO,
+            box="BOX-3",
+        )
+    )
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave="box:PAC-C:EV-C",
+            paciente_id="PAC-C",
+            episodio=1,
+            estado="BOX_ASIGNADO",
+            box="BOX-3",
+            total_intentos=1,
+            ultimo_error=None,
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+    repo.guardar_episodio(
+        _episodio(
+            "PAC-201",
+            3,
+            datetime(2026, 12, 16, 10, 0),
+            triage_event_id="EV-0005",
+            estado_box=EstadoBox.PENDIENTE_DE_BOX,
+            box="BOX-3",
+        )
+    )
+    clave = "box:PAC-201:EV-0005"
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave=clave,
+            paciente_id="PAC-201",
+            episodio=1,
+            estado="PENDIENTE_DE_BOX",
+            box="BOX-3",
+            total_intentos=1,
+            ultimo_error="timeout",
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+    camas = ConectorCamasFalso(guion=[_ok("PAC-201", clave, "BOX-1")])
+
+    with pytest.raises(ErrorAsignarBox) as exc:
+        _asignar(repo, camas, paciente_id="PAC-201")
+
+    assert exc.value.codigo == "conflicto_integridad"
+    fila = repo.obtener_asignacion_box(clave)
+    assert fila is not None
+    assert fila.box == "BOX-3"
+    assert repo.obtener_episodio("PAC-201").box == "BOX-3"  # type: ignore[union-attr]
+    assert f"inconsistencia_camas:{clave}:box_ocupado:BOX-1" not in repo._alertas
+
+
+def test_should_confirm_label_when_other_row_is_only_pending() -> None:
+    """PENDIENTE_DE_BOX with a null box does not occupy the returned label."""
+    repo = RepositorioEnMemoria()
+    triage = datetime(2026, 12, 16, 10, 0)
+    repo.guardar_episodio(
+        _episodio(
+            "PAC-A",
+            2,
+            triage,
+            triage_event_id="EV-A",
+            estado_box=EstadoBox.PENDIENTE_DE_BOX,
+        )
+    )
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave="box:PAC-A:EV-A",
+            paciente_id="PAC-A",
+            episodio=1,
+            estado="PENDIENTE_DE_BOX",
+            box=None,
+            total_intentos=1,
+            ultimo_error="timeout",
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+    repo.guardar_episodio(_episodio("PAC-B", 3, triage, triage_event_id="EV-B"))
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(guion=[_ok("PAC-B", clave, "BOX-1")])
+
+    resultado = _asignar(repo, camas, paciente_id="PAC-B")
+
+    assert resultado.estado == "asignado"  # type: ignore[attr-defined]
+    assert resultado.box == "BOX-1"  # type: ignore[attr-defined]
+    assert repo.obtener_episodio("PAC-B").estado_box is EstadoBox.BOX_ASIGNADO  # type: ignore[union-attr]
+
+
+def test_should_confirm_label_when_other_assignment_is_annulled() -> None:
+    """ANULADA does not occupy a label, even when that row stored one."""
+    repo = RepositorioEnMemoria()
+    triage = datetime(2026, 12, 16, 10, 0)
+    repo.guardar_episodio(
+        _episodio("PAC-A", 2, triage, triage_event_id="EV-A", estado=EstadoEpisodio.EN_ATENCION)
+    )
+    _poner_asignacion(
+        repo,
+        AsignacionBoxRegistro(
+            clave="box:PAC-A:EV-A",
+            paciente_id="PAC-A",
+            episodio=1,
+            estado="ANULADA",
+            box="BOX-1",
+            total_intentos=1,
+            ultimo_error=None,
+            en_curso_desde=AHORA - timedelta(minutes=5),
+        ),
+    )
+    repo.guardar_episodio(_episodio("PAC-B", 3, triage, triage_event_id="EV-B"))
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(guion=[_ok("PAC-B", clave, "BOX-1")])
+
+    resultado = _asignar(repo, camas, paciente_id="PAC-B")
+
+    assert resultado.estado == "asignado"  # type: ignore[attr-defined]
+    assert resultado.box == "BOX-1"  # type: ignore[attr-defined]
+    assert repo.obtener_asignacion_box("box:PAC-A:EV-A").estado == "ANULADA"  # type: ignore[union-attr]
+
+
+class _FallaPrimeraConfirmacion(RepositorioEnMemoria):
+    """Hide the active holder once so the confirming update hits the unique index."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busquedas = 0
+
+    def buscar_box_activo(self, box: str) -> AsignacionBoxRegistro | None:
+        self.busquedas += 1
+        if self.busquedas == 1:
+            return None
+        return super().buscar_box_activo(box)
+
+    def actualizar_cierre_asignacion(
+        self,
+        clave: str,
+        estado: str,
+        box: str | None,
+        ultimo_error: str | None,
+    ) -> AsignacionBoxRegistro:
+        if estado == "BOX_ASIGNADO" and box is not None:
+            raise ConflictoIntegridadError(
+                f"UNIQUE constraint failed: asignacion_box.box ({box})",
+                codigo="conflicto_integridad",
+            )
+        return super().actualizar_cierre_asignacion(clave, estado, box, ultimo_error)
+
+
+def test_should_retry_close_as_occupied_when_confirming_update_conflicts() -> None:
+    """A rolled-back confirming update is rewritten as box_ocupado."""
+    repo = _FallaPrimeraConfirmacion()
+    _ocupante_box_1(repo)
+    repo.guardar_episodio(
+        _episodio("PAC-B", 3, datetime(2026, 12, 16, 10, 0), triage_event_id="EV-B")
+    )
+    clave = "box:PAC-B:EV-B"
+    camas = ConectorCamasFalso(guion=[_ok("PAC-B", clave, "BOX-1")])
+
+    resultado = _asignar(repo, camas, paciente_id="PAC-B")
+
+    assert resultado.ultimo_error == "box_ocupado"  # type: ignore[attr-defined]
+    assert repo.obtener_asignacion_box(clave).estado == "PENDIENTE_DE_BOX"  # type: ignore[union-attr]
+    assert repo.obtener_asignacion_box(clave).box is None  # type: ignore[union-attr]
+    assert repo.busquedas == 2

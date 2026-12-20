@@ -162,7 +162,8 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 | Operational metadata (`recibido_en`, `en_curso_desde`) & retry scheduling | Operational time (`Reloj.ahora()`) | Injectable `RelojFijo` in tests |
 2. **Box Assignment Trigger (`D7`/`D9` vs `HU-05-02`) — RESOLVED (`HU-05-02`)**:
    - The only trigger is `POST /asignaciones-box`. Omitting `paciente_id` selects the first eligible `EN_COLA` episode. Event ingestion, `GET`, and the CLI do not call the bed system.
-   - Background recovery and reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses stays open for `HU-05-04B`.
+   - Background recovery and reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses stays open for `HU-05-04B`. A `clave` left on an occupied label is part of that recovery.
+   - Local exclusivity (HU-05-03) is the partial unique index `uq_asignacion_box_box_activo`. D10 still means the simulator does not release labels; pool wrap is not a release.
 3. **Unparseable Event Auditing (`architecture.md` §6.3 vs `HU-01-03`) — RESOLVED (`HU-01-03`)**:
    - `HU-01-03` takes precedence: every received payload, including malformed JSON and payloads missing `event_id`/`paciente_id`, is persisted append-only in `evento_recibido` (using a synthetic `INVALID:<uuid4>` `event_id` when missing/unparseable and `motivo_codigo = 'payload_invalido'`) before returning HTTP `400`.
 
@@ -216,13 +217,14 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
   - Record every HTTP attempt in `intento_asignacion` after the call, never inside an open write transaction. `numero_intento` is append-only per `clave`; `total_intentos` increments by one per row.
   - Refuse invocation while `Repositorio.en_transaccion` is true (`transaccion_abierta`). Classify assignment-parent integrity only: missing patient as `paciente_desconocido`, a second `clave` for the same episode as `conflicto_episodio`, and `clave` reuse with a mismatched patient/episode as `conflicto_clave`.
   - Do **not** close episode/`estado_box` to `BOX_ASIGNADO` or `PENDIENTE_DE_BOX` in this use case (`HU-05-02`).
-  - If the bed system later returns a different `box` for an already-known `clave`, preserve the original box and emit an `inconsistencia_camas` alert (`HU-05-02` / `HU-05-03`).
+  - If the bed system later returns a different `box` for an already-known `clave`, preserve the original box and emit an `inconsistencia_camas` alert (`HU-05-02`).
 
 ### Three-Phase Box Assignment (No External I/O in DB Transactions)
 1. **Reserve** (short write transaction): Verify patient is `EN_COLA`, insert/update `asignacion_box` to `EN_CURSO`.
 2. **Call Bed System** (outside any DB transaction): Execute up to 3 attempts with 3 s timeout and fixed `clave`.
 3. **Close** (short write transaction):
-   - Box returned -> `BOX_ASIGNADO`, update patient, record `cambio_estado`.
+   - Box returned and no other row holds it as `BOX_ASIGNADO` -> `BOX_ASIGNADO`, update patient, record `cambio_estado`.
+   - Box returned that another row already holds as `BOX_ASIGNADO`, and this row has no stored box -> `PENDIENTE_DE_BOX`, `ultimo_error` `box_ocupado`, both box fields stay null, one `inconsistencia_camas` alert. A stored box on the same `clave` is kept. If confirming that stored box hits the active-label index, the box stays and the command is `conflicto_integridad`.
    - Retries exhausted or non-retryable error -> `PENDIENTE_DE_BOX`, keep patient in `EN_COLA`, emit `pendiente_de_box` alert once.
    - Patient left queue during HTTP call -> mark `ANULADA`, do not alter episode lifecycle.
    - Abandoned `EN_CURSO` reservations older than 30 s (wall clock) become eligible again.
@@ -234,7 +236,7 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 - **SQLite WAL Mode**: Enable `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, and `PRAGMA busy_timeout=5000` on connection startup.
 - **Short Write Transactions**: Use `BEGIN IMMEDIATE` for write use cases so writers serialize cleanly while readers remain non-blocking.
 - **Versioned Migrations**: Store schema in numbered SQL files (`infraestructura/persistencia/migraciones/001_inicial.sql`), applied inside a transaction at startup tracked via `PRAGMA user_version`.
-- **Database-Enforced Integrity**: Rely on unique indexes (`evento_recibido(event_id)` for non-duplicates, `asignacion_box.clave`, `asignacion_box(paciente_id, episodio)`, `alerta.clave_dedup`), not just application checks.
+- **Database-Enforced Integrity**: Rely on unique indexes (`evento_recibido(event_id)` for non-duplicates, `asignacion_box.clave`, `asignacion_box(paciente_id, episodio)`, `uq_asignacion_box_box_activo` on active `box` labels, `alerta.clave_dedup`), not just application checks.
 
 ---
 
