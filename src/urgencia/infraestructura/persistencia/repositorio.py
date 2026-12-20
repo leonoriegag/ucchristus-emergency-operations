@@ -20,10 +20,29 @@ from urgencia.dominio.modelos import (
     ResultadoRecepcion,
     TipoEvento,
 )
-from urgencia.dominio.puertos import ConflictoIntegridadError, Repositorio
+from urgencia.dominio.puertos import (
+    AsignacionBoxRegistro,
+    ConflictoIntegridadError,
+    EstadoIntentoCamas,
+    IntentoAsignacionRegistro,
+    Repositorio,
+)
 from urgencia.infraestructura.persistencia.bd import abrir_conexion, transaccion_escritura
 
 T = TypeVar("T")
+
+
+def _clasificar_conflicto_asignacion(exc: ConflictoIntegridadError) -> ConflictoIntegridadError:
+    """Classify assignment-parent integrity failures only (not other SQLite writes)."""
+    if exc.codigo in {"paciente_desconocido", "conflicto_episodio", "conflicto_clave"}:
+        return exc
+    mensaje = str(exc)
+    lower = mensaje.lower()
+    if "foreign key" in lower:
+        return ConflictoIntegridadError(mensaje, codigo="paciente_desconocido")
+    if "unique constraint" in lower and "asignacion_box" in lower and "paciente_id" in lower:
+        return ConflictoIntegridadError(mensaje, codigo="conflicto_episodio")
+    return ConflictoIntegridadError(mensaje, codigo="conflicto_integridad")
 
 
 class RepositorioSQLite:
@@ -32,6 +51,11 @@ class RepositorioSQLite:
     def __init__(self, db_path: Path, _conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._conn = _conn
+
+    @property
+    def en_transaccion(self) -> bool:
+        """Whether this instance is bound to an open write connection."""
+        return self._conn is not None
 
     def ejecutar_en_transaccion(self, fn: Callable[[Repositorio], T]) -> T:
         """Execute callback inside a BEGIN IMMEDIATE transaction."""
@@ -122,6 +146,88 @@ class RepositorioSQLite:
                 limit=limit,
             )
         )
+
+    def asegurar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Insert parent asignacion_box if missing; return the stored row."""
+
+        def _write(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO asignacion_box (
+                    clave, paciente_id, episodio, estado, box,
+                    total_intentos, ultimo_error, en_curso_desde
+                ) VALUES (?, ?, ?, 'EN_CURSO', NULL, 0, NULL, ?)
+                ON CONFLICT(clave) DO NOTHING;
+                """,
+                (clave, paciente_id, episodio, en_curso_desde.strftime("%Y-%m-%dT%H:%M:%S")),
+            )
+
+        try:
+            self._ejecutar_escritura(_write)
+        except ConflictoIntegridadError as exc:
+            raise _clasificar_conflicto_asignacion(exc) from exc
+        fila = self.obtener_asignacion_box(clave)
+        if fila is None:
+            raise ConflictoIntegridadError(
+                f"asignacion_box missing after insert: {clave}",
+                codigo="conflicto_integridad",
+            )
+        if fila.paciente_id != paciente_id or fila.episodio != episodio:
+            raise ConflictoIntegridadError(
+                f"asignacion_box {clave} belongs to {fila.paciente_id}/{fila.episodio}",
+                codigo="conflicto_clave",
+            )
+        return fila
+
+    def registrar_intento_asignacion(self, intento: IntentoAsignacionRegistro) -> None:
+        """Append intento_asignacion and update parent counters without storing box."""
+        ultimo_error = (
+            None if intento.resultado is EstadoIntentoCamas.OK else intento.resultado.value
+        )
+
+        def _write(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO intento_asignacion (
+                    clave, numero_intento, resultado, codigo_http,
+                    latencia_ms, box, creado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    intento.clave,
+                    intento.numero_intento,
+                    intento.resultado.value,
+                    intento.codigo_http,
+                    intento.latencia_ms,
+                    intento.box,
+                    intento.creado_en.strftime("%Y-%m-%dT%H:%M:%S"),
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE asignacion_box
+                SET total_intentos = total_intentos + 1,
+                    ultimo_error = CASE WHEN ? IS NULL THEN ultimo_error ELSE ? END
+                WHERE clave = ?;
+                """,
+                (ultimo_error, ultimo_error, intento.clave),
+            )
+
+        self._ejecutar_escritura(_write)
+
+    def listar_intentos_asignacion(self, clave: str) -> list[IntentoAsignacionRegistro]:
+        """Return attempts for clave ordered by numero_intento."""
+        return self._ejecutar_lectura(lambda conn: self._read_intentos(conn, clave))
+
+    def obtener_asignacion_box(self, clave: str) -> AsignacionBoxRegistro | None:
+        """Return the parent assignment row for clave."""
+        return self._ejecutar_lectura(lambda conn: self._read_asignacion(conn, clave))
 
     def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:
@@ -468,3 +574,53 @@ class RepositorioSQLite:
             estado_box=EstadoBox(str(row["estado_box"])),
             box=str(row["box"]) if row["box"] is not None else None,
         )
+
+    @staticmethod
+    def _read_asignacion(conn: sqlite3.Connection, clave: str) -> AsignacionBoxRegistro | None:
+        row = conn.execute(
+            """
+            SELECT clave, paciente_id, episodio, estado, box,
+                   total_intentos, ultimo_error, en_curso_desde
+            FROM asignacion_box WHERE clave = ?;
+            """,
+            (clave,),
+        ).fetchone()
+        if row is None:
+            return None
+        en_curso = row["en_curso_desde"]
+        return AsignacionBoxRegistro(
+            clave=str(row["clave"]),
+            paciente_id=str(row["paciente_id"]),
+            episodio=int(row["episodio"]),
+            estado=str(row["estado"]),
+            box=str(row["box"]) if row["box"] is not None else None,
+            total_intentos=int(row["total_intentos"]),
+            ultimo_error=str(row["ultimo_error"]) if row["ultimo_error"] is not None else None,
+            en_curso_desde=(
+                datetime.fromisoformat(str(en_curso)) if en_curso is not None else None
+            ),
+        )
+
+    @staticmethod
+    def _read_intentos(conn: sqlite3.Connection, clave: str) -> list[IntentoAsignacionRegistro]:
+        rows = conn.execute(
+            """
+            SELECT clave, numero_intento, resultado, codigo_http, latencia_ms, box, creado_en
+            FROM intento_asignacion
+            WHERE clave = ?
+            ORDER BY numero_intento ASC, id ASC;
+            """,
+            (clave,),
+        ).fetchall()
+        return [
+            IntentoAsignacionRegistro(
+                clave=str(row["clave"]),
+                numero_intento=int(row["numero_intento"]),
+                resultado=EstadoIntentoCamas(str(row["resultado"])),
+                codigo_http=int(row["codigo_http"]) if row["codigo_http"] is not None else None,
+                latencia_ms=int(row["latencia_ms"]),
+                box=str(row["box"]) if row["box"] is not None else None,
+                creado_en=datetime.fromisoformat(str(row["creado_en"])),
+            )
+            for row in rows
+        ]

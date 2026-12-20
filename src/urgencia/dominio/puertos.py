@@ -29,6 +29,10 @@ class ErrorConectorCamas(Exception):
 class ConflictoIntegridadError(Exception):
     """Port-level error raised when persistence detects a uniqueness/integrity conflict."""
 
+    def __init__(self, mensaje: str, *, codigo: str | None = None) -> None:
+        super().__init__(mensaje)
+        self.codigo = codigo
+
 
 class EstadoIntentoCamas(StrEnum):
     """Classified outcome of a single HTTP attempt to the bed system."""
@@ -64,6 +68,33 @@ class AsignacionExterna:
     box: str
 
 
+@dataclass(frozen=True, slots=True)
+class AsignacionBoxRegistro:
+    """Persisted box-assignment command row (parent of intento_asignacion)."""
+
+    clave: str
+    paciente_id: str
+    episodio: int
+    estado: str
+    box: str | None
+    total_intentos: int
+    ultimo_error: str | None
+    en_curso_desde: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class IntentoAsignacionRegistro:
+    """Append-only record of one HTTP attempt to the bed system."""
+
+    clave: str
+    numero_intento: int
+    resultado: EstadoIntentoCamas
+    codigo_http: int | None
+    latencia_ms: int
+    box: str | None
+    creado_en: datetime
+
+
 @runtime_checkable
 class Reloj(Protocol):
     """Operational clock port for wall-clock metadata and default query time."""
@@ -76,6 +107,11 @@ class Reloj(Protocol):
 @runtime_checkable
 class Repositorio(Protocol):
     """Persistence port providing atomic unit-of-work boundaries and state access."""
+
+    @property
+    def en_transaccion(self) -> bool:
+        """Whether a write unit of work is currently open on this repository instance."""
+        ...
 
     def ejecutar_en_transaccion(self, fn: Callable[["Repositorio"], T]) -> T:
         """Execute a callback inside an atomic write transaction."""
@@ -139,6 +175,28 @@ class Repositorio(Protocol):
         limit: int = 100,
     ) -> tuple[int, list[AlertaPersistida]]:
         """Return (total_matching, alerts) filtered and ordered deterministically."""
+        ...
+
+    def asegurar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Insert a parent asignacion_box row if missing; return the stored row."""
+        ...
+
+    def registrar_intento_asignacion(self, intento: IntentoAsignacionRegistro) -> None:
+        """Append one HTTP attempt and update asignacion_box attempt counters."""
+        ...
+
+    def listar_intentos_asignacion(self, clave: str) -> list[IntentoAsignacionRegistro]:
+        """Return attempts for clave ordered by numero_intento ascending."""
+        ...
+
+    def obtener_asignacion_box(self, clave: str) -> AsignacionBoxRegistro | None:
+        """Return the parent assignment row for clave, if any."""
         ...
 
 

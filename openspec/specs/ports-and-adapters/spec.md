@@ -53,3 +53,15 @@ The test suite SHALL provide substitute adapters and transport doubles capable o
 #### Scenario: Use cases execute with substitute adapters only
 - **WHEN** an application use case is invoked with in-memory `Repositorio`, fake `ConectorCamas`, and fixed `Reloj` doubles
 - **THEN** it completes deterministically without opening SQLite connections, making HTTP calls, or reading the system clock
+
+### Requirement: Bed assignment port remains a single HTTP attempt
+Each invocation of the bed-system assignment port SHALL perform at most one `POST /asignar`. Retry of transient failures MUST be performed by the application resilient-assignment command, not by the HTTP adapter.
+
+#### Scenario: Adapter does not retry HTTP 503
+- **WHEN** the bed-system adapter assignment operation is invoked once and the bed system responds HTTP 503
+- **THEN** exactly one `POST /asignar` is sent and the classified outcome is `http_503`
+
+#### Scenario: Application retries by invoking the port again
+- **WHEN** the application resilient-assignment command retries after a transient failure
+- **THEN** each retry is a separate assignment-port invocation using the same `clave`
+

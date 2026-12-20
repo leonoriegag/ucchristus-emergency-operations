@@ -115,7 +115,7 @@ Tracks box assignment requests per episode, guaranteeing idempotency and single-
 - `episodio`: INTEGER (Episode number)
 - `estado`: TEXT (`EN_CURSO`, `BOX_ASIGNADO`, `PENDIENTE_DE_BOX`, `ANULADA`)
 - `box`: TEXT (Nullable; assigned box identifier)
-- `total_intentos`: INTEGER (Total HTTP attempts executed)
+- `total_intentos`: INTEGER (Cumulative HTTP attempts persisted for this `clave`; incremented by one per `intento_asignacion` row, never reset by a later command)
 - `ultimo_error`: TEXT (Nullable; last failure classification)
 - `en_curso_desde`: TEXT (Wall-clock timestamp used to detect abandoned `EN_CURSO` locks > 30 s)
 
@@ -130,7 +130,7 @@ Append-only log of every HTTP attempt made to the external bed system.
 **Fields:**
 - `id`: INTEGER (Primary Key, auto-increment)
 - `clave`: TEXT (Foreign Key -> `asignacion_box.clave`)
-- `numero_intento`: INTEGER (`1`, `2`, or `3`)
+- `numero_intento`: INTEGER (append-only sequence per `clave`, starting at `1`; later commands continue from the current maximum rather than restarting)
 - `resultado`: TEXT (`ok`, `timeout`, `error_conexion`, `http_503`, `http_5xx`, `http_4xx`, `respuesta_invalida`)
 - `codigo_http`: INTEGER (Nullable; HTTP status code when received)
 - `latencia_ms`: INTEGER (Attempt duration in milliseconds)
