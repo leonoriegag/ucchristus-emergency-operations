@@ -108,8 +108,8 @@ def test_should_return_ok_when_calling_salud_endpoint(tmp_path: Path) -> None:
     }
 
 
-def test_should_return_404_when_posting_asignaciones_box(tmp_path: Path) -> None:
-    """HU-05-01 must not expose POST /asignaciones-box (deferred to HU-05-02)."""
+def test_should_reject_unknown_patient_when_posting_asignaciones_box(tmp_path: Path) -> None:
+    """POST /asignaciones-box is mounted and rejects an unknown patient."""
     from fastapi.testclient import TestClient
 
     from urgencia.api.app import create_app
@@ -120,7 +120,8 @@ def test_should_return_404_when_posting_asignaciones_box(tmp_path: Path) -> None
 
     response = client.post("/asignaciones-box", json={"paciente_id": "PAC-201"})
 
-    assert response.status_code == 404
+    assert response.status_code == 409
+    assert response.json()["error"]["codigo"] == "paciente_desconocido"
 
 
 def test_should_start_simulador_camas_app_when_initialized() -> None:

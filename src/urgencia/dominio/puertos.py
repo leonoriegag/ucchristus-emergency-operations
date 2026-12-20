@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
 
 from urgencia.dominio.modelos import (
+    AlertaDominio,
     AlertaPersistida,
     CambioEstadoDominio,
     EpisodioPaciente,
@@ -197,6 +198,30 @@ class Repositorio(Protocol):
 
     def obtener_asignacion_box(self, clave: str) -> AsignacionBoxRegistro | None:
         """Return the parent assignment row for clave, if any."""
+        ...
+
+    def reclamar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Claim EN_CURSO for clave, preserving box, attempts, and last error."""
+        ...
+
+    def actualizar_cierre_asignacion(
+        self,
+        clave: str,
+        estado: str,
+        box: str | None,
+        ultimo_error: str | None,
+    ) -> AsignacionBoxRegistro:
+        """Update assignment close fields without changing attempt counters."""
+        ...
+
+    def registrar_alerta(self, alerta: AlertaDominio) -> None:
+        """Insert an alert when clave_dedup is new; ignore duplicates."""
         ...
 
 

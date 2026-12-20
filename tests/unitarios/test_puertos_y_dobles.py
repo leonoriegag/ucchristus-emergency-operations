@@ -148,6 +148,17 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
             _ = clave
             return None
 
+        def reclamar_asignacion_box(self, clave, paciente_id, episodio, en_curso_desde):  # type: ignore[no-untyped-def]
+            _ = (clave, paciente_id, episodio, en_curso_desde)
+            return None
+
+        def actualizar_cierre_asignacion(self, clave, estado, box, ultimo_error):  # type: ignore[no-untyped-def]
+            _ = (clave, estado, box, ultimo_error)
+            return None
+
+        def registrar_alerta(self, alerta) -> None:  # type: ignore[no-untyped-def]
+            _ = alerta
+
     class _DummyCamas:
         def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
             return ResultadoAsignacionCamas(

@@ -117,7 +117,7 @@ Tracks box assignment requests per episode, guaranteeing idempotency and single-
 - `box`: TEXT (Nullable; assigned box identifier)
 - `total_intentos`: INTEGER (Cumulative HTTP attempts persisted for this `clave`; incremented by one per `intento_asignacion` row, never reset by a later command)
 - `ultimo_error`: TEXT (Nullable; last failure classification)
-- `en_curso_desde`: TEXT (Wall-clock timestamp used to detect abandoned `EN_CURSO` locks > 30 s)
+- `en_curso_desde`: TEXT (Operational timestamp `YYYY-MM-DDTHH:MM:SS`. A lock younger than `ASIGNACION_EN_CURSO_TTL_SEG`, default 30 seconds, blocks a new claim; a lock at least that old can be claimed again.)
 
 **Constraints:**
 - Unique constraint on `(paciente_id, episodio)` (at most one assignment record per episode).
@@ -241,5 +241,5 @@ erDiagram
 
 ## Time & Migration Conventions
 
-- **Domain Time vs. Wall-Clock Time**: `fecha_hora`, `ocurrido_en`, `emitida_en`, `desde_en`, and `reloj_de_dominio` use local domain timestamps (`YYYY-MM-DDTHH:MM`, no timezone). `recibido_en`, `en_curso_desde`, and `creado_en` record wall-clock operational timestamps.
+- **Domain Time vs. Wall-Clock Time**: `fecha_hora`, `ocurrido_en`, `emitida_en`, `desde_en`, and `reloj_de_dominio` use local domain timestamps (`YYYY-MM-DDTHH:MM`, no timezone). `recibido_en` and `creado_en` record wall-clock operational timestamps. `en_curso_desde` records the operational clock at second precision (`YYYY-MM-DDTHH:MM:SS`).
 - **Migrations**: Schema DDL is stored in numbered SQL files under `src/urgencia/infraestructura/persistencia/migraciones/` (e.g., `001_inicial.sql`), applied transactionally at startup and tracked via SQLite `PRAGMA user_version`.

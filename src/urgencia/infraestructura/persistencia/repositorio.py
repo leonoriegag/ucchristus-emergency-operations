@@ -63,7 +63,7 @@ class RepositorioSQLite:
             return fn(self)
         try:
             with abrir_conexion(self._db_path) as conn, transaccion_escritura(conn):
-                tx_repo = RepositorioSQLite(self._db_path, _conn=conn)
+                tx_repo = type(self)(self._db_path, _conn=conn)
                 return fn(tx_repo)
         except sqlite3.IntegrityError as exc:
             raise ConflictoIntegridadError(str(exc)) from exc
@@ -228,6 +228,108 @@ class RepositorioSQLite:
     def obtener_asignacion_box(self, clave: str) -> AsignacionBoxRegistro | None:
         """Return the parent assignment row for clave."""
         return self._ejecutar_lectura(lambda conn: self._read_asignacion(conn, clave))
+
+    def reclamar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Claim EN_CURSO, preserving box, total_intentos, and ultimo_error."""
+
+        def _write(conn: sqlite3.Connection) -> None:
+            existente = self._read_asignacion(conn, clave)
+            if existente is not None and (
+                existente.paciente_id != paciente_id or existente.episodio != episodio
+            ):
+                raise ConflictoIntegridadError(
+                    f"asignacion_box {clave} belongs to "
+                    f"{existente.paciente_id}/{existente.episodio}",
+                    codigo="conflicto_clave",
+                )
+            otro = conn.execute(
+                """
+                SELECT clave FROM asignacion_box
+                WHERE paciente_id = ? AND episodio = ? AND clave != ?;
+                """,
+                (paciente_id, episodio, clave),
+            ).fetchone()
+            if otro is not None:
+                raise ConflictoIntegridadError(
+                    f"UNIQUE constraint failed: asignacion_box.paciente_id, "
+                    f"asignacion_box.episodio ({paciente_id}, {episodio})",
+                    codigo="conflicto_episodio",
+                )
+            momento = en_curso_desde.strftime("%Y-%m-%dT%H:%M:%S")
+            if existente is None:
+                conn.execute(
+                    """
+                    INSERT INTO asignacion_box (
+                        clave, paciente_id, episodio, estado, box,
+                        total_intentos, ultimo_error, en_curso_desde
+                    ) VALUES (?, ?, ?, 'EN_CURSO', NULL, 0, NULL, ?);
+                    """,
+                    (clave, paciente_id, episodio, momento),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE asignacion_box
+                    SET estado = 'EN_CURSO', en_curso_desde = ?
+                    WHERE clave = ?;
+                    """,
+                    (momento, clave),
+                )
+
+        try:
+            self._ejecutar_escritura(_write)
+        except ConflictoIntegridadError as exc:
+            raise _clasificar_conflicto_asignacion(exc) from exc
+        fila = self.obtener_asignacion_box(clave)
+        if fila is None:
+            raise ConflictoIntegridadError(
+                f"asignacion_box missing after claim: {clave}",
+                codigo="conflicto_integridad",
+            )
+        return fila
+
+    def actualizar_cierre_asignacion(
+        self,
+        clave: str,
+        estado: str,
+        box: str | None,
+        ultimo_error: str | None,
+    ) -> AsignacionBoxRegistro:
+        """Update close fields and leave attempt counters unchanged."""
+
+        def _write(conn: sqlite3.Connection) -> None:
+            cursor = conn.execute(
+                """
+                UPDATE asignacion_box
+                SET estado = ?, box = ?, ultimo_error = ?
+                WHERE clave = ?;
+                """,
+                (estado, box, ultimo_error, clave),
+            )
+            if cursor.rowcount == 0:
+                raise ConflictoIntegridadError(
+                    f"asignacion_box missing: {clave}",
+                    codigo="conflicto_integridad",
+                )
+
+        self._ejecutar_escritura(_write)
+        fila = self.obtener_asignacion_box(clave)
+        if fila is None:
+            raise ConflictoIntegridadError(
+                f"asignacion_box missing after close: {clave}",
+                codigo="conflicto_integridad",
+            )
+        return fila
+
+    def registrar_alerta(self, alerta: AlertaDominio) -> None:
+        """Insert an alert when clave_dedup is new."""
+        self._ejecutar_escritura(lambda conn: self._insert_alerta(conn, alerta))
 
     def _ejecutar_lectura(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._conn is not None:

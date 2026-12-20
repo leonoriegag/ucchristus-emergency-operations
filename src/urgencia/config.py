@@ -20,6 +20,7 @@ class UrgenciaConfig(BaseSettings):
     URL_CAMAS: str = Field(default="http://localhost:8001", min_length=1)
     CAMAS_TIMEOUT_SEG: float = Field(default=3.0, gt=0)
     CAMAS_REINTENTOS_MAX: int = Field(default=2, ge=0)
+    ASIGNACION_EN_CURSO_TTL_SEG: int = Field(default=30, ge=0)
     RUTA_TIEMPOS_OBJETIVO: Path = Path("05_urgencia/tiempos_objetivo.json")
     SATURACION_UMBRAL_C3: int = Field(default=5, ge=1)
     SATURACION_VENTANA_MIN: int = Field(default=60, ge=1)
