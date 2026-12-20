@@ -160,9 +160,9 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 | Operational SLA breaches (`tiempo_excedido`), escalations (`escalamiento`), and C3 `saturacion` | Operational time (`Reloj.ahora()` / `ahora_operativo`) | Evaluated via `ejecutar_evaluacion_temporal` without requiring new events |
 | Read-only queue projection (`GET /cola`) | Explicit `referencia` or `Reloj.ahora()` | No DB writes on `GET` |
 | Operational metadata (`recibido_en`, `en_curso_desde`) & retry scheduling | Operational time (`Reloj.ahora()`) | Injectable `RelojFijo` in tests |
-2. **Box Assignment Trigger & Recovery (`D7`/`D9` vs `HU-05-02`/`HU-05-04B`)**:
-   - `architecture.md` (D7, P1, P3) defines `POST /asignaciones-box` as an explicit manual command without automatic background retry.
-   - `user-stories.md` defines automatic box orchestration and automatic recovery/reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses.
+2. **Box Assignment Trigger (`D7`/`D9` vs `HU-05-02`) — RESOLVED (`HU-05-02`)**:
+   - The only trigger is `POST /asignaciones-box`. Omitting `paciente_id` selects the first eligible `EN_COLA` episode. Event ingestion, `GET`, and the CLI do not call the bed system.
+   - Background recovery and reconciliation of `PENDIENTE_DE_BOX` and timed-out late responses stays open for `HU-05-04B`.
 3. **Unparseable Event Auditing (`architecture.md` §6.3 vs `HU-01-03`) — RESOLVED (`HU-01-03`)**:
    - `HU-01-03` takes precedence: every received payload, including malformed JSON and payloads missing `event_id`/`paciente_id`, is persisted append-only in `evento_recibido` (using a synthetic `INVALID:<uuid4>` `event_id` when missing/unparseable and `motivo_codigo = 'payload_invalido'`) before returning HTTP `400`.
 

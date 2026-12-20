@@ -1,5 +1,7 @@
 """HTTP routes for event ingestion and reception auditing."""
 
+import asyncio
+
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
@@ -69,7 +71,7 @@ async def post_evento(request: Request) -> JSONResponse:
     raw_body = await request.body()
     repo = RepositorioSQLite(request.app.state.config.URGENCIA_BD)
     reloj = request.app.state.reloj
-    resultado = procesar_evento_crudo(raw_body, repo, reloj)
+    resultado = await asyncio.to_thread(procesar_evento_crudo, raw_body, repo, reloj)
     return _map_resultado_http(resultado)
 
 

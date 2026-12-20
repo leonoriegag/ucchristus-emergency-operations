@@ -297,6 +297,89 @@ class RepositorioEnMemoria:
         """Return the parent assignment row if present."""
         return self._asignaciones.get(clave)
 
+    def reclamar_asignacion_box(
+        self,
+        clave: str,
+        paciente_id: str,
+        episodio: int,
+        en_curso_desde: datetime,
+    ) -> AsignacionBoxRegistro:
+        """Claim EN_CURSO, keeping box, total_intentos, and ultimo_error."""
+        existente = self._asignaciones.get(clave)
+        if existente is not None and (
+            existente.paciente_id != paciente_id or existente.episodio != episodio
+        ):
+            raise ConflictoIntegridadError(
+                f"asignacion_box {clave} belongs to {existente.paciente_id}/{existente.episodio}",
+                codigo="conflicto_clave",
+            )
+        for fila in self._asignaciones.values():
+            if (
+                fila.clave != clave
+                and fila.paciente_id == paciente_id
+                and fila.episodio == episodio
+            ):
+                raise ConflictoIntegridadError(
+                    f"UNIQUE constraint failed: asignacion_box.paciente_id, "
+                    f"asignacion_box.episodio ({paciente_id}, {episodio})",
+                    codigo="conflicto_episodio",
+                )
+        if existente is None:
+            fila = AsignacionBoxRegistro(
+                clave=clave,
+                paciente_id=paciente_id,
+                episodio=episodio,
+                estado="EN_CURSO",
+                box=None,
+                total_intentos=0,
+                ultimo_error=None,
+                en_curso_desde=en_curso_desde,
+            )
+        else:
+            fila = AsignacionBoxRegistro(
+                clave=existente.clave,
+                paciente_id=existente.paciente_id,
+                episodio=existente.episodio,
+                estado="EN_CURSO",
+                box=existente.box,
+                total_intentos=existente.total_intentos,
+                ultimo_error=existente.ultimo_error,
+                en_curso_desde=en_curso_desde,
+            )
+        self._asignaciones[clave] = fila
+        return fila
+
+    def actualizar_cierre_asignacion(
+        self,
+        clave: str,
+        estado: str,
+        box: str | None,
+        ultimo_error: str | None,
+    ) -> AsignacionBoxRegistro:
+        """Update close fields and leave attempt counters unchanged."""
+        padre = self._asignaciones.get(clave)
+        if padre is None:
+            raise ConflictoIntegridadError(
+                f"asignacion_box missing: {clave}",
+                codigo="conflicto_integridad",
+            )
+        fila = AsignacionBoxRegistro(
+            clave=padre.clave,
+            paciente_id=padre.paciente_id,
+            episodio=padre.episodio,
+            estado=estado,
+            box=box,
+            total_intentos=padre.total_intentos,
+            ultimo_error=ultimo_error,
+            en_curso_desde=padre.en_curso_desde,
+        )
+        self._asignaciones[clave] = fila
+        return fila
+
+    def registrar_alerta(self, alerta: AlertaDominio) -> None:
+        """Insert the alert when its dedup key is new."""
+        self._alertas.setdefault(alerta.clave_dedup, alerta)
+
 
 class ConectorCamasFalso:
     """Scriptable ConectorCamas double supporting scripted outcomes and idempotency."""

@@ -38,6 +38,7 @@ Copy `.env.example` to `.env` and adjust values as needed. All settings are vali
 | `URL_CAMAS` | `http://localhost:8001` | Base URL of the Simulated Bed System |
 | `CAMAS_TIMEOUT_SEG` | `3` | Maximum wait time per bed-system HTTP attempt (R5). Applied by `ConectorCamasHTTP`. |
 | `CAMAS_REINTENTOS_MAX` | `2` | Extra retries after the first attempt (R5). Owned by `ejecutar_llamadas_asignacion_resiliente`, not by the HTTP adapter. Same `clave` on every attempt; each attempt is stored in `intento_asignacion` after the HTTP call (outside the SQLite write transaction). |
+| `ASIGNACION_EN_CURSO_TTL_SEG` | `30` | Age in seconds at which an `EN_CURSO` lock can be claimed again. A younger lock makes `POST /asignaciones-box` return HTTP 422 `asignacion_en_curso`. |
 | `RUTA_TIEMPOS_OBJETIVO` | `05_urgencia/tiempos_objetivo.json` | Target wait-time configuration by category (R2) |
 | `SATURACION_UMBRAL_C3` | `5` | Minimum effective C3 waiting count for saturation alert (R7) |
 | `SATURACION_VENTANA_MIN` | `60` | Rolling cooldown window in minutes for saturation alerts (R7) |
@@ -56,7 +57,7 @@ Copy `.env.example` to `.env` and adjust values as needed. All settings are vali
 
 Assignments live only in the simulator process. A new `clave` receives the next label, and after `CANTIDAD_BOXES` successes the next label is `BOX-1` again. Wrapping does not release a box, and the simulator never returns an exhaustion error. HTTP 503 does not store the `clave`.
 
-`POST /control` accepts `fallos_consecutivos` (the next N new attempts return HTTP 503) and `retardo_seg` (forced wait in seconds, divided by 10 when `MODO_RAPIDO` is true). Send `retardo_seg: null` to return to the random wait. Omit a property to leave it unchanged. A repeated stored `clave` ignores control and returns the original box.
+`POST /control` accepts `fallos_consecutivos` (the next N new attempts return HTTP 503) and `retardo_seg` (forced wait in seconds, divided by 10 when `MODO_RAPIDO` is true). Send `retardo_seg: null` to return to the random wait. Omit a property to leave it unchanged. A successful attempt stores the `clave` before sleeping, so a later call for that `clave` returns the original box and ignores control. Pair `fallos_consecutivos` with `retardo_seg` when the client must observe a timeout before any box is stored.
 
 ## 3. Database Initialization
 
@@ -121,7 +122,9 @@ pytest tests/simulador/          # Bed simulator contract & fault injection
 pytest tests/extremo_a_extremo/  # CA1–CA6, full dataset, and out-of-order events
 ```
 
-Retries for the bed system are application-owned (`src/urgencia/aplicacion/asignacion_camas.py`). Each HTTP attempt is appended to `intento_asignacion` with a monotonic `numero_intento` per `clave`; `total_intentos` increments and is not reset on a later command. Persistence integrity on the assignment parent is classified (`paciente_desconocido`, `conflicto_episodio`, `conflicto_clave`); other SQLite uniqueness failures stay unclassified. The use case raises `transaccion_abierta` if invoked inside `ejecutar_en_transaccion` — `HU-05-02` must keep HTTP outside reserve/close transactions. `POST /asignaciones-box` is not implemented until `HU-05-02`. A successful HTTP `box` is returned on the use-case DTO only; `asignacion_box.box` stays null until the close phase.
+Retries for the bed system are application-owned (`src/urgencia/aplicacion/asignacion_camas.py`). Each HTTP attempt is appended to `intento_asignacion` with a monotonic `numero_intento` per `clave`; `total_intentos` increments and is not reset on a later command. Persistence integrity on the assignment parent is classified (`paciente_desconocido`, `conflicto_episodio`, `conflicto_clave`); other SQLite uniqueness failures stay unclassified. The resilient use case raises `transaccion_abierta` if invoked inside `ejecutar_en_transaccion`.
+
+`POST /asignaciones-box` (`src/urgencia/aplicacion/asignar_box.py`) assigns one episode per command. An omitted body, `{}`, or null `paciente_id` selects the first eligible `EN_COLA` episode; an explicit id targets that patient. Reserve and close each use their own write transaction, and the bed HTTP call runs only after the reserve commits. The route reads the body on the event loop and runs the use case with `asyncio.to_thread` so other requests stay responsive. `ASIGNACION_EN_CURSO_TTL_SEG` bounds a fresh `EN_CURSO` lock. The first stored box returns HTTP 201 and leaves the patient `EN_COLA`. A repeat, a conflicting returned label, or exhausted retries return HTTP 200. Exhausted retries set `PENDIENTE_DE_BOX` and keep the patient in the queue.
 
 ### Coverage & Linting
 

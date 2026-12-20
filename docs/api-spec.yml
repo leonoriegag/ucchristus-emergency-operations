@@ -285,13 +285,28 @@ paths:
               schema:
                 $ref: '#/components/schemas/AsignacionBoxResponse'
         '409':
-          description: No eligible patient in queue or target patient is not in `EN_COLA`
+          description: >
+            Assignment cannot proceed. `error.codigo` is `sin_elegible` (no eligible
+            episode), `paciente_desconocido`, `paciente_no_en_cola`,
+            `episodio_ya_no_en_cola` (episode left `EN_COLA` during the bed call;
+            `asignacion_box.estado` is `ANULADA`), `conflicto_episodio`,
+            `conflicto_clave`, or `conflicto_integridad`.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
-          description: Box assignment already in progress (`EN_CURSO`) for target patient
+          description: >
+            `error.codigo` is `asignacion_en_curso` when a fresh `EN_CURSO` lock exists,
+            or `payload_invalido` when `paciente_id` is present and blank.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: >
+            Body is not a JSON object. `error.codigo` is `payload_invalido`.
+            An empty body selects the next eligible episode.
           content:
             application/json:
               schema:
