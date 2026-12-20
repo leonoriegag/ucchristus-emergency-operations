@@ -6,7 +6,13 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, TypeVar, runtime_checkable
 
-from urgencia.dominio.modelos import EpisodioPaciente, ResultadoEvaluacionTemporal
+from urgencia.dominio.modelos import (
+    AlertaPersistida,
+    CambioEstadoDominio,
+    EpisodioPaciente,
+    EventoRecibidoRegistro,
+    ResultadoEvaluacionTemporal,
+)
 
 T = TypeVar("T")
 
@@ -18,6 +24,10 @@ class ErrorConectorCamas(Exception):
         super().__init__(mensaje)
         self.codigo = codigo
         self.mensaje = mensaje
+
+
+class ConflictoIntegridadError(Exception):
+    """Port-level error raised when persistence detects a uniqueness/integrity conflict."""
 
 
 class EstadoIntentoCamas(StrEnum):
@@ -93,6 +103,42 @@ class Repositorio(Protocol):
 
     def registrar_evaluacion_temporal(self, resultado: ResultadoEvaluacionTemporal) -> None:
         """Persist escalations and alerts produced by temporal evaluation idempotently."""
+        ...
+
+    def guardar_episodio(
+        self,
+        episodio: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None = None,
+    ) -> None:
+        """Persist an episode snapshot and optional state-change audit record atomically."""
+        ...
+
+    def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
+        """Append an immutable state-change audit record."""
+        ...
+
+    def obtener_episodio(self, paciente_id: str) -> EpisodioPaciente | None:
+        """Return the current or most recent episode snapshot for a patient, if any."""
+        ...
+
+    def obtener_evento_original(self, event_id: str) -> EventoRecibidoRegistro | None:
+        """Return the original non-duplicate reception record for an event_id, if any."""
+        ...
+
+    def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
+        """Append an immutable reception audit record to evento_recibido."""
+        ...
+
+    def listar_alertas(
+        self,
+        *,
+        tipo: str | None = None,
+        paciente_id: str | None = None,
+        desde: datetime | None = None,
+        hasta: datetime | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        """Return (total_matching, alerts) filtered and ordered deterministically."""
         ...
 
 

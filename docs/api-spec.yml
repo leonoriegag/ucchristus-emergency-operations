@@ -63,7 +63,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EventoDuplicadoResponse'
         '400':
-          description: Malformed JSON or missing required identifiers (`event_id`, `paciente_id`)
+          description: Malformed JSON or missing required identifiers (`event_id`, `paciente_id`); payload is audited append-only in `evento_recibido` before returning 400
           content:
             application/json:
               schema:

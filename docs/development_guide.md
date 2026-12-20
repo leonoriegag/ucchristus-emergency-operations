@@ -41,6 +41,8 @@ Copy `.env.example` to `.env` and adjust values as needed. All settings are vali
 | `RUTA_TIEMPOS_OBJETIVO` | `05_urgencia/tiempos_objetivo.json` | Target wait-time configuration by category (R2) |
 | `SATURACION_UMBRAL_C3` | `5` | Minimum effective C3 waiting count for saturation alert (R7) |
 | `SATURACION_VENTANA_MIN` | `60` | Rolling cooldown window in minutes for saturation alerts (R7) |
+| `EVALUACION_INTERVALO_SEG` | `10.0` | Polling interval in seconds for autonomous temporal evaluation (HU-09) |
+| `EVALUACION_AUTONOMA_HABILITADA` | `true` | Enables/disables the periodic background temporal evaluation task (HU-09) |
 
 ### Bed Simulator (`simulador_camas`) Variables
 
@@ -96,6 +98,9 @@ python -m urgencia cargar 05_urgencia/eventos.jsonl
 
 # Display the prioritized queue at a reference timestamp
 python -m urgencia cola --referencia 2026-12-16T11:05
+
+# Run a single temporal evaluation cycle on demand
+python -m urgencia evaluar
 ```
 
 ## 6. Testing & Verification

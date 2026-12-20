@@ -41,6 +41,15 @@ class MotivoRechazo(StrEnum):
     TIEMPO_NO_MONOTONICO = "tiempo_no_monotonico"
     PAYLOAD_INVALIDO = "payload_invalido"
     DUPLICADO_INCONSISTENTE = "duplicado_inconsistente"
+    ERROR_PROCESAMIENTO = "error_procesamiento"
+
+
+class ResultadoRecepcion(StrEnum):
+    """Append-only reception audit outcome for an incoming event."""
+
+    ACEPTADO = "aceptado"
+    DUPLICADO = "duplicado"
+    RECHAZADO = "rechazado"
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,9 +116,7 @@ class ResultadoTransicion:
 class TiemposObjetivo:
     """Configured target wait times in minutes by triage category (1..5)."""
 
-    objetivos: dict[int, int] = field(
-        default_factory=lambda: {1: 0, 2: 10, 3: 60, 4: 120, 5: 240}
-    )
+    objetivos: dict[int, int] = field(default_factory=lambda: {1: 0, 2: 10, 3: 60, 4: 120, 5: 240})
 
     def para_categoria(self, categoria: int) -> int:
         """Return target wait minutes for the given base category."""
@@ -150,6 +157,19 @@ class AlertaDominio:
 
 
 @dataclass(frozen=True, slots=True)
+class AlertaPersistida:
+    """Persisted alert read model returned by repository queries."""
+
+    id: int
+    tipo: str
+    emitida_en: datetime
+    desde_en: datetime
+    paciente_id: str | None = None
+    episodio: int | None = None
+    datos: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class ResultadoEvaluacionTemporal:
     """Non-mutating result of evaluating waiting episodes at a reference timestamp."""
 
@@ -157,3 +177,21 @@ class ResultadoEvaluacionTemporal:
     cambios_escalamiento: tuple[CambioEstadoDominio, ...] = ()
     alertas_tiempo_excedido: tuple[AlertaDominio, ...] = ()
     alerta_saturacion: AlertaDominio | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EventoRecibidoRegistro:
+    """Immutable append-only audit record for an incoming event reception."""
+
+    event_id: str
+    payload_json: str
+    payload_hash: str
+    resultado: ResultadoRecepcion
+    recibido_en: datetime
+    paciente_id: str | None = None
+    episodio: int | None = None
+    tipo: TipoEvento | None = None
+    fecha_hora: datetime | None = None
+    categoria: int | None = None
+    box: str | None = None
+    motivo_codigo: MotivoRechazo | None = None

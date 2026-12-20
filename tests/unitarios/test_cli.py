@@ -41,3 +41,40 @@ def test_should_run_uvicorn_when_servir_command_executed(
     _, kwargs = mock_run.call_args
     assert kwargs["host"] == "0.0.0.0"
     assert kwargs["port"] == 8080
+
+
+def test_should_parse_evaluar_command() -> None:
+    """Verify CLI parser accepts the evaluar subcommand."""
+    parser = build_parser()
+    args = parser.parse_args(["evaluar"])
+    assert args.command == "evaluar"
+
+
+def test_should_execute_temporal_cycle_when_evaluar_command_executed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify main(['evaluar']) applies migrations and runs one temporal cycle."""
+    mock_ciclo = MagicMock(return_value=object())
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_eval.db"))
+    monkeypatch.setattr("urgencia.cli.ejecutar_ciclo_temporal", mock_ciclo)
+
+    exit_code = main(["evaluar"])
+
+    assert exit_code == 0
+    mock_ciclo.assert_called_once()
+
+
+def test_should_return_nonzero_when_evaluar_cycle_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify main(['evaluar']) returns exit code 1 when ejecutar_ciclo_temporal returns None."""
+    mock_ciclo = MagicMock(return_value=None)
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_eval_fail.db"))
+    monkeypatch.setattr("urgencia.cli.ejecutar_ciclo_temporal", mock_ciclo)
+
+    exit_code = main(["evaluar"])
+
+    assert exit_code == 1
+    mock_ciclo.assert_called_once()

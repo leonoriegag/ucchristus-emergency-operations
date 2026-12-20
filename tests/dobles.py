@@ -8,10 +8,14 @@ from typing import TypeVar
 
 from urgencia.dominio.modelos import (
     AlertaDominio,
+    AlertaPersistida,
     CambioEstadoDominio,
     EpisodioPaciente,
     EstadoEpisodio,
+    EventoRecibidoRegistro,
+    MotivoRechazo,
     ResultadoEvaluacionTemporal,
+    ResultadoRecepcion,
 )
 from urgencia.dominio.puertos import (
     AsignacionExterna,
@@ -59,6 +63,7 @@ class RepositorioEnMemoria:
         self._episodios: dict[str, EpisodioPaciente] = {}
         self._cambios: list[CambioEstadoDominio] = []
         self._alertas: dict[str, AlertaDominio] = {}
+        self._eventos_recibidos: list[EventoRecibidoRegistro] = []
 
     def ejecutar_en_transaccion(self, fn: Callable[[Repositorio], T]) -> T:
         """Execute callback atomically, rolling back state on exception."""
@@ -66,6 +71,7 @@ class RepositorioEnMemoria:
         snap_episodios = deepcopy(self._episodios)
         snap_cambios = deepcopy(self._cambios)
         snap_alertas = deepcopy(self._alertas)
+        snap_eventos = deepcopy(self._eventos_recibidos)
         try:
             return fn(self)
         except BaseException:
@@ -73,6 +79,7 @@ class RepositorioEnMemoria:
             self._episodios = snap_episodios
             self._cambios = snap_cambios
             self._alertas = snap_alertas
+            self._eventos_recibidos = snap_eventos
             raise
 
     def obtener_reloj_dominio(self) -> datetime | None:
@@ -85,9 +92,40 @@ class RepositorioEnMemoria:
         if self._reloj_dominio is None or normalizado > self._reloj_dominio:
             self._reloj_dominio = normalizado
 
-    def guardar_episodio(self, episodio: EpisodioPaciente) -> None:
-        """Store or replace an episode snapshot (helper for tests)."""
+    def guardar_episodio(
+        self,
+        episodio: EpisodioPaciente,
+        cambio: CambioEstadoDominio | None = None,
+    ) -> None:
+        """Store or replace an episode snapshot and append optional audit record."""
         self._episodios[episodio.paciente_id] = episodio
+        if cambio is not None:
+            self._cambios.append(cambio)
+
+    def registrar_cambio_estado(self, cambio: CambioEstadoDominio) -> None:
+        """Append an immutable state-change audit record."""
+        self._cambios.append(cambio)
+
+    def obtener_episodio(self, paciente_id: str) -> EpisodioPaciente | None:
+        """Return the current or most recent episode snapshot for a patient."""
+        return self._episodios.get(paciente_id)
+
+    def obtener_evento_original(self, event_id: str) -> EventoRecibidoRegistro | None:
+        """Return the original non-duplicate reception record for an event_id."""
+        for reg in self._eventos_recibidos:
+            if reg.event_id == event_id and (
+                reg.resultado is ResultadoRecepcion.ACEPTADO
+                or (
+                    reg.resultado is ResultadoRecepcion.RECHAZADO
+                    and reg.motivo_codigo is not MotivoRechazo.DUPLICADO_INCONSISTENTE
+                )
+            ):
+                return reg
+        return None
+
+    def registrar_evento_recibido(self, registro: EventoRecibidoRegistro) -> None:
+        """Append an immutable reception audit record."""
+        self._eventos_recibidos.append(registro)
 
     def listar_episodios_en_cola(self) -> list[EpisodioPaciente]:
         """Return all episodes currently in EN_COLA state."""
@@ -139,6 +177,39 @@ class RepositorioEnMemoria:
                 emitida_en=resultado.alerta_saturacion.emitida_en.replace(second=0, microsecond=0),
             )
             self._alertas.setdefault(sat_normalizada.clave_dedup, sat_normalizada)
+
+    def listar_alertas(
+        self,
+        *,
+        tipo: str | None = None,
+        paciente_id: str | None = None,
+        desde: datetime | None = None,
+        hasta: datetime | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[AlertaPersistida]]:
+        """Return (total_matching, alerts) filtered and ordered newest-first."""
+        items = [
+            AlertaPersistida(
+                id=idx,
+                tipo=alerta.tipo,
+                emitida_en=alerta.emitida_en,
+                desde_en=alerta.desde_en,
+                paciente_id=alerta.paciente_id,
+                episodio=alerta.episodio,
+                datos=dict(alerta.datos),
+            )
+            for idx, alerta in enumerate(self._alertas.values(), start=1)
+        ]
+        filtradas = [
+            a
+            for a in items
+            if (tipo is None or a.tipo == tipo)
+            and (paciente_id is None or a.paciente_id == paciente_id)
+            and (desde is None or a.emitida_en >= desde)
+            and (hasta is None or a.emitida_en <= hasta)
+        ]
+        filtradas.sort(key=lambda a: (a.emitida_en, a.id), reverse=True)
+        return len(filtradas), filtradas[:limit]
 
 
 class ConectorCamasFalso:

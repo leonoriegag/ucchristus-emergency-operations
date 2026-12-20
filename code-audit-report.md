@@ -1,37 +1,45 @@
-# Code Audit Report
+# Code Audit Report — `uc_christus_challenge` (`urgencia`)
 
-- **Date:** 2026-12-17
-- **Branch:** `feature/rt-06-clock-abstraction-temporal-evaluation-backend`
-- **Scope:** `src/urgencia/` (including `RT-06` changes in `dominio/puertos.py`, `aplicacion/evaluacion_temporal.py`, `infraestructura/reloj.py`, `infraestructura/persistencia/repositorio.py`, `api/app.py`) and `tests/`
-- **Baseline Checks:** `pytest --cov=urgencia --cov-report=term-missing` (**74 passed**, 0 failed, **97% total coverage**), `ruff check .` (**All checks passed**)
-
----
+- **Date:** 2026-12-18
+- **Branch:** `feature/hu-09-autonomous-temporal-evaluation-backend`
+- **Scope:** `HU-09` (`config.py`, `planificador_temporal.py`, `api/app.py`, `cli.py`, `.env.example`, `docs/development_guide.md`, and `HU-09` unit/integration tests) + repository baseline
+- **Baseline:** `ruff check .` (0 errors), `ruff format --check .` (9 files unformatted across repo, 1 in `HU-09` scope: `src/urgencia/api/app.py`), `pytest --cov=urgencia` (172 passed, 98% total coverage across 1256 statements)
 
 ## Executive Summary
 
-The `urgencia` codebase and `RT-06` temporal evaluation implementation adhere cleanly to Hexagonal Architecture boundaries (`docs/backend-standards.md`), Python 3.12 type safety, and deterministic domain logic (`docs/base-standards.md`). **Zero Critical or High Priority issues** were found. All SQLite queries are parameterized, `dominio/` has zero framework or wall-clock imports, and `ejecutar_evaluacion_temporal` is idempotent and transactional.
+The `HU-09` implementation adheres to Clean/Hexagonal Architecture and `docs/backend-standards.md`:
+- `dominio/` remains 100% pure with zero FastAPI, `sqlite3`, `httpx`, or wall-clock imports.
+- `ejecutar_ciclo_temporal` ([planificador_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/planificador_temporal.py)) explicitly propagates `SATURACION_UMBRAL_C3` and `SATURACION_VENTANA_MIN` from `UrgenciaConfig`, reuses `tiempos_objetivo_desde_config`, and catches `Exception` (leaving `BaseException` / `CancelledError` / `KeyboardInterrupt` untouched) with structured JSON error logging.
+- FastAPI `lifespan` ([app.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/app.py)) offloads synchronous SQLite transactions to `asyncio.to_thread` and cancels/awaits the background task cleanly on shutdown.
+- `GET` endpoints remain strictly read-only, and `python -m urgencia evaluar` provides deterministic on-demand CLI execution.
 
----
+**Zero Critical, High, or Medium Priority** issues were found.
 
-## Critical & High Priority Issues
+## File-by-File Findings (`HU-09`)
 
-None found.
+| File | Coverage | Security / Architecture | Findings |
+|---|---|---|---|
+| [config.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/config.py) | 100% | Clean; `pydantic-settings` with `gt=0` bound on `EVALUACION_INTERVALO_SEG` | None |
+| [planificador_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/planificador_temporal.py) | 100% | Clean; explicit config propagation, structured JSON error logs | None |
+| [app.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/app.py) | 100% | Clean; `lifespan` + `asyncio.to_thread` + `CancelledError` suppression | `ruff format --check` flags line 37 wrapping; first tick waits `EVALUACION_INTERVALO_SEG` |
+| [cli.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/cli.py) | 97% | Clean; thin CLI adapter | Line 44 (`return 1`) unreachable because `subparsers` has `required=True` |
 
-- **Security / SQL Injection:** All queries in [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py) use parameterized `?` placeholders; `bd.py` casts migration versions to `int`.
-- **Hexagonal Isolation:** Verified by [test_puertos_y_dobles.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/tests/unitarios/test_puertos_y_dobles.py#L19-L53) — zero `fastapi`, `sqlite3`, `httpx`, or `datetime.now()` calls in `src/urgencia/dominio/`.
-- **Concurrency & Idempotency:** `RepositorioSQLite` runs writes inside `BEGIN IMMEDIATE` transactions, updates `paciente.escalada_a` conditionally (`WHERE escalada_a IS NULL`), and inserts alerts with `INSERT OR IGNORE` on `clave_dedup`.
+## Findings
 
----
+### Critical / High / Medium Priority
+- None found.
 
-## Medium & Low Priority Observations
+### Low Priority / Quick Wins
+1. **`ruff format` drift (< 5 min):**
+   - **Location:** [app.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/app.py#L37) (plus 8 pre-existing files across `src/` and `tests/`).
+   - **Recommendation:** Run `ruff format src/urgencia/api/app.py` (or `ruff format .` in a dedicated formatting commit) if strict formatting CI is enabled.
+2. **Startup evaluation timing trade-off (Informational):**
+   - **Location:** [app.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/api/app.py#L21-L25).
+   - **Observation:** `_bucle_evaluacion_temporal` sleeps `EVALUACION_INTERVALO_SEG` before executing the first tick, so after a restart overdue episodes are evaluated on the first interval rather than synchronously during startup. This keeps startup fast and non-blocking; no change needed unless immediate pre-traffic evaluation is required.
+3. **Unreachable fallback return in CLI (< 5 min):**
+   - **Location:** [cli.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/cli.py#L44).
+   - **Recommendation:** Keep as defensive fallback or replace `if/if` with `if/else` if 100% branch coverage is desired.
 
-### 1. Minute-precision truncation on persisted `emitida_en` vs. sub-minute `RelojSistema.ahora()` (Low)
-- **Locations:** [evaluacion_temporal.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/aplicacion/evaluacion_temporal.py#L30-L33), [repositorio.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/persistencia/repositorio.py#L159-L179)
-- **Observation:** `evaluar_estado_temporal` compares `referencia` at full `timedelta` precision, whereas SQLite persists `emitida_en` / `registrado_en` at `YYYY-MM-DDTHH:MM` minute precision. Already documented in `design.md`; no functional bug, though `RelojSistema.ahora()` could optionally truncate seconds if strict minute-boundary semantics are desired later.
-
-### 2. Minor uncovered defensive branches (Low)
-- **Locations:** `evaluacion_temporal.py:33` (tz-aware `referencia` stripping), `repositorio.py:34,83-84` (nested `_conn` read/write paths), `conector_http.py:92,192`, `bd.py:29,35,39`.
-- **Observation:** Overall coverage is **97%** (`649` statements, `20` missed).
-
-### 3. Carry-over from `RT-03` (Quick Win / Future `HU-05`)
-- Per-call `httpx.Client` instantiation in [conector_http.py](file:///c:/Users/leono/Proyectos/uc_christus_challenge/src/urgencia/infraestructura/camas/conector_http.py) can be pooled via FastAPI lifespan when `HU-05` is implemented.
+## Action Plan
+1. Optionally run `ruff format src/urgencia/api/app.py` before committing.
+2. Proceed with `/openspec-archive-change` for `hu-09-autonomous-temporal-evaluation` and `/commit` on `feature/hu-09-autonomous-temporal-evaluation-backend`.

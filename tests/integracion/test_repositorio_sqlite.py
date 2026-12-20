@@ -115,3 +115,184 @@ def test_should_persist_temporal_evaluation_idempotently_and_keep_domain_clock_m
     assert escalados == 5
     assert cambios == 5
     assert alertas == 6
+
+
+def test_should_persist_event_reentry_box_and_rollback_audit_in_sqlite(tmp_path: Path) -> None:
+    """Verify atomic episode + cambio_estado persistence, re-entry, box command, and rollback."""
+    from dataclasses import replace
+
+    from urgencia.dominio.estados import aplicar_evento
+    from urgencia.dominio.modelos import (
+        CambioEstadoDominio,
+        EstadoBox,
+        EventoDominio,
+    )
+    from urgencia.infraestructura.persistencia.bd import abrir_conexion
+
+    db_path = tmp_path / "urgencia_audit.db"
+    aplicar_migraciones(db_path)
+    repo = RepositorioSQLite(db_path)
+
+    # 1. Accepted lifecycle: llegada -> triage -> box command -> inicio_atencion -> alta
+    ev_llegada = EventoDominio(
+        event_id="EV-1",
+        paciente_id="PAC-10",
+        tipo="llegada",
+        fecha_hora=datetime(2026, 12, 17, 10, 0),
+    )
+    res1 = aplicar_evento(None, ev_llegada)
+    assert res1.aceptado and res1.episodio_nuevo and res1.cambio_estado
+    repo.ejecutar_en_transaccion(
+        lambda tx: tx.guardar_episodio(res1.episodio_nuevo, res1.cambio_estado)
+    )
+
+    ev_triage = EventoDominio(
+        event_id="EV-2",
+        paciente_id="PAC-10",
+        tipo="triage",
+        fecha_hora=datetime(2026, 12, 17, 10, 5),
+        categoria=3,
+    )
+    res2 = aplicar_evento(res1.episodio_nuevo, ev_triage)
+    assert res2.aceptado and res2.episodio_nuevo and res2.cambio_estado
+    repo.ejecutar_en_transaccion(
+        lambda tx: tx.guardar_episodio(res2.episodio_nuevo, res2.cambio_estado)
+    )
+
+    # Box assignment command
+    ep_box = replace(res2.episodio_nuevo, estado_box=EstadoBox.BOX_ASIGNADO, box="BOX-2")
+    cambio_box = CambioEstadoDominio(
+        paciente_id="PAC-10",
+        episodio=1,
+        tipo="box",
+        desde="SIN_ASIGNAR",
+        hasta="BOX_ASIGNADO",
+        ocurrido_en=datetime(2026, 12, 17, 10, 6),
+        registrado_en=datetime(2026, 12, 17, 10, 6),
+        causa_tipo="comando",
+        causa_id="box:PAC-10:EV-2",
+        detalle="BOX-2",
+    )
+    repo.ejecutar_en_transaccion(lambda tx: tx.guardar_episodio(ep_box, cambio_box))
+
+    ev_atencion = EventoDominio(
+        event_id="EV-3",
+        paciente_id="PAC-10",
+        tipo="inicio_atencion",
+        fecha_hora=datetime(2026, 12, 17, 10, 10),
+        box="BOX-2",
+    )
+    res3 = aplicar_evento(ep_box, ev_atencion)
+    assert res3.aceptado and res3.episodio_nuevo and res3.cambio_estado
+    repo.ejecutar_en_transaccion(
+        lambda tx: tx.guardar_episodio(res3.episodio_nuevo, res3.cambio_estado)
+    )
+
+    ev_alta = EventoDominio(
+        event_id="EV-4",
+        paciente_id="PAC-10",
+        tipo="alta",
+        fecha_hora=datetime(2026, 12, 17, 10, 30),
+    )
+    res4 = aplicar_evento(res3.episodio_nuevo, ev_alta)
+    assert res4.aceptado and res4.episodio_nuevo and res4.cambio_estado
+    repo.ejecutar_en_transaccion(
+        lambda tx: tx.guardar_episodio(res4.episodio_nuevo, res4.cambio_estado)
+    )
+
+    # 2. Re-entry after CERRADO increments episodio to 2
+    ev_reingreso = EventoDominio(
+        event_id="EV-5",
+        paciente_id="PAC-10",
+        tipo="llegada",
+        fecha_hora=datetime(2026, 12, 17, 12, 0),
+    )
+    res5 = aplicar_evento(res4.episodio_nuevo, ev_reingreso)
+    assert res5.aceptado and res5.episodio_nuevo and res5.cambio_estado
+    repo.ejecutar_en_transaccion(
+        lambda tx: tx.guardar_episodio(res5.episodio_nuevo, res5.cambio_estado)
+    )
+
+    # 3. Rollback on exception leaves no orphan paciente or cambio_estado rows
+    ev_new_patient = EventoDominio(
+        event_id="EV-6",
+        paciente_id="PAC-ROLLBACK",
+        tipo="llegada",
+        fecha_hora=datetime(2026, 12, 17, 12, 5),
+    )
+    res_rb = aplicar_evento(None, ev_new_patient)
+    assert res_rb.aceptado and res_rb.episodio_nuevo and res_rb.cambio_estado
+
+    with pytest.raises(RuntimeError, match="tx_abort"):
+        def _failing_save(tx: Repositorio) -> None:
+            assert res_rb.episodio_nuevo is not None
+            tx.guardar_episodio(res_rb.episodio_nuevo, res_rb.cambio_estado)
+            raise RuntimeError("tx_abort")
+
+        repo.ejecutar_en_transaccion(_failing_save)
+
+    with abrir_conexion(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT episodio, tipo, desde, hasta, causa_tipo, causa_id, detalle_json
+            FROM cambio_estado
+            WHERE paciente_id = 'PAC-10'
+            ORDER BY id ASC;
+            """
+        ).fetchall()
+        rb_paciente = conn.execute(
+            "SELECT COUNT(*) FROM paciente WHERE paciente_id = 'PAC-ROLLBACK';"
+        ).fetchone()[0]
+        rb_cambio = conn.execute(
+            "SELECT COUNT(*) FROM cambio_estado WHERE paciente_id = 'PAC-ROLLBACK';"
+        ).fetchone()[0]
+
+    assert len(rows) == 6
+    resumen = [
+        (r["episodio"], r["tipo"], r["desde"], r["hasta"], r["causa_tipo"], r["causa_id"])
+        for r in rows
+    ]
+    assert resumen == [
+        (1, "transicion", "", "REGISTRADO", "evento", "EV-1"),
+        (1, "transicion", "REGISTRADO", "EN_COLA", "evento", "EV-2"),
+        (1, "box", "SIN_ASIGNAR", "BOX_ASIGNADO", "comando", "box:PAC-10:EV-2"),
+        (1, "transicion", "EN_COLA", "EN_ATENCION", "evento", "EV-3"),
+        (1, "transicion", "EN_ATENCION", "CERRADO", "evento", "EV-4"),
+        (2, "transicion", "", "REGISTRADO", "evento", "EV-5"),
+    ]
+    assert rb_paciente == 0
+    assert rb_cambio == 0
+
+    # 4. Direct registrar_cambio_estado call (both standalone and in transaction)
+    repo.registrar_cambio_estado(
+        CambioEstadoDominio(
+            paciente_id="PAC-10",
+            episodio=2,
+            tipo="box",
+            desde="SIN_ASIGNAR",
+            hasta="PENDIENTE_DE_BOX",
+            ocurrido_en=datetime(2026, 12, 17, 12, 10),
+            registrado_en=datetime(2026, 12, 17, 12, 10),
+            causa_tipo="comando",
+            causa_id="box:PAC-10:EV-5",
+            detalle="http_503",
+        )
+    )
+    with abrir_conexion(db_path) as conn:
+        ultimo = conn.execute(
+            """
+            SELECT episodio, tipo, desde, hasta, causa_tipo, causa_id
+            FROM cambio_estado
+            WHERE paciente_id = 'PAC-10'
+            ORDER BY id DESC
+            LIMIT 1;
+            """
+        ).fetchone()
+    assert tuple(ultimo) == (
+        2,
+        "box",
+        "SIN_ASIGNAR",
+        "PENDIENTE_DE_BOX",
+        "comando",
+        "box:PAC-10:EV-5",
+    )

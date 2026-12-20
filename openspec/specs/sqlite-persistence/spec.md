@@ -29,11 +29,11 @@ The system SHALL discover numbered `.sql` migration files in ascending version o
 - **THEN** SQLite raises a database error at startup without silently recreating or overwriting the file
 
 ### Requirement: Database-Enforced Uniqueness and Referential Integrity
-The schema SHALL enforce uniqueness and foreign-key integrity at the SQLite layer, while allowing `evento_recibido` to record rejected or unparseable events without a pre-existing `paciente` row.
+The schema SHALL enforce uniqueness and foreign-key integrity at the SQLite layer, while allowing `evento_recibido` to record rejected, duplicate, inconsistent-duplicate, or unparseable events without a pre-existing `paciente` row.
 
 #### Scenario: Partial unique index on evento_recibido allows duplicates only when marked duplicado
-- **WHEN** two rows are inserted into `evento_recibido` with the same `event_id` and `resultado != 'duplicado'`
-- **THEN** SQLite raises an `IntegrityError`, whereas a second row with `resultado = 'duplicado'` succeeds
+- **WHEN** a row with an existing `event_id` is inserted into `evento_recibido`
+- **THEN** SQLite raises an `IntegrityError` if the new row has `resultado = 'aceptado'` or a non-`duplicado_inconsistente` rejection, whereas rows with `resultado = 'duplicado'` or (`resultado = 'rechazado'` AND `motivo_codigo = 'duplicado_inconsistente'`) succeed
 
 #### Scenario: Rejected event for unknown patient persists without paciente row
 - **WHEN** a rejected row with `paciente_id` not present in `paciente` (or `NULL`) is inserted into `evento_recibido`

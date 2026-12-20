@@ -106,6 +106,29 @@ def test_should_satisfy_protocol_contracts_with_minimal_in_memory_stubs() -> Non
         def registrar_evaluacion_temporal(self, resultado) -> None:  # type: ignore[no-untyped-def]
             _ = resultado
 
+        def guardar_episodio(self, episodio, cambio=None) -> None:  # type: ignore[no-untyped-def]
+            _ = (episodio, cambio)
+
+        def registrar_cambio_estado(self, cambio) -> None:  # type: ignore[no-untyped-def]
+            _ = cambio
+
+        def obtener_episodio(self, paciente_id: str):  # type: ignore[no-untyped-def]
+            _ = paciente_id
+            return None
+
+        def obtener_evento_original(self, event_id: str):  # type: ignore[no-untyped-def]
+            _ = event_id
+            return None
+
+        def registrar_evento_recibido(self, registro) -> None:  # type: ignore[no-untyped-def]
+            _ = registro
+
+        def listar_alertas(  # type: ignore[no-untyped-def]
+            self, *, tipo=None, paciente_id=None, desde=None, hasta=None, limit=100
+        ):
+            _ = (tipo, paciente_id, desde, hasta, limit)
+            return 0, []
+
     class _DummyCamas:
         def asignar_box(self, paciente_id: str, clave: str) -> ResultadoAsignacionCamas:
             return ResultadoAsignacionCamas(
@@ -233,3 +256,77 @@ def test_should_enforce_naive_clock_and_monotonic_domain_clock_in_doubles() -> N
 
     reloj.avanzar(timedelta(minutes=1))
     assert reloj.ahora() == datetime(2026, 12, 17, 11, 6)
+
+
+def test_should_persist_episode_and_state_change_audit_in_memory_and_rollback() -> None:
+    """Verify Repositorio supports guardar_episodio with audit record and rollback."""
+    from tests.dobles import RepositorioEnMemoria
+    from urgencia.dominio.modelos import (
+        CambioEstadoDominio,
+        EpisodioPaciente,
+        EstadoEpisodio,
+    )
+
+    repo = RepositorioEnMemoria()
+    ep = EpisodioPaciente(
+        paciente_id="PAC-900",
+        episodio=1,
+        estado=EstadoEpisodio.REGISTRADO,
+        llegada_en=datetime(2026, 12, 17, 9, 0),
+        ultimo_evento_en=datetime(2026, 12, 17, 9, 0),
+    )
+    cambio_llegada = CambioEstadoDominio(
+        paciente_id="PAC-900",
+        episodio=1,
+        tipo="transicion",
+        desde="",
+        hasta="REGISTRADO",
+        ocurrido_en=datetime(2026, 12, 17, 9, 0),
+        registrado_en=datetime(2026, 12, 17, 9, 0),
+        causa_tipo="evento",
+        causa_id="EV-900",
+    )
+
+    def _tx_ok(tx: Repositorio) -> None:
+        tx.guardar_episodio(ep, cambio_llegada)
+        tx.registrar_cambio_estado(
+            CambioEstadoDominio(
+                paciente_id="PAC-900",
+                episodio=1,
+                tipo="box",
+                desde="SIN_ASIGNAR",
+                hasta="BOX_ASIGNADO",
+                ocurrido_en=datetime(2026, 12, 17, 9, 5),
+                registrado_en=datetime(2026, 12, 17, 9, 5),
+                causa_tipo="comando",
+                causa_id="box:PAC-900:EV-901",
+            )
+        )
+
+    repo.ejecutar_en_transaccion(_tx_ok)
+    assert len(repo._cambios) == 2
+    assert repo._cambios[0].causa_tipo == "evento"
+    assert repo._cambios[1].causa_tipo == "comando"
+
+    try:
+        def _tx_fail(tx: Repositorio) -> None:
+            tx.registrar_cambio_estado(
+                CambioEstadoDominio(
+                    paciente_id="PAC-900",
+                    episodio=1,
+                    tipo="transicion",
+                    desde="REGISTRADO",
+                    hasta="EN_COLA",
+                    ocurrido_en=datetime(2026, 12, 17, 9, 10),
+                    registrado_en=datetime(2026, 12, 17, 9, 10),
+                    causa_tipo="evento",
+                    causa_id="EV-902",
+                )
+            )
+            raise RuntimeError("abort")
+
+        repo.ejecutar_en_transaccion(_tx_fail)
+    except RuntimeError:
+        pass
+
+    assert len(repo._cambios) == 2
