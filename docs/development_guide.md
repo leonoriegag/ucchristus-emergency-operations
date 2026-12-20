@@ -48,9 +48,13 @@ Copy `.env.example` to `.env` and adjust values as needed. All settings are vali
 |---|---|---|
 | `SEMILLA` | *(unset)* | Optional random seed for reproducible failure/latency sequences |
 | `MODO_RAPIDO` | `false` | When `true`, divides simulated latencies by 10 for fast testing |
-| `CANTIDAD_BOXES` | `8` | Size of the rotating box pool |
+| `CANTIDAD_BOXES` | `8` | Size of the rotating box-label pool (`BOX-1` through `BOX-N`, then wrap) |
 | `PROB_FALLO` | `0.2` | Probability of HTTP 503 response (1 in 5) |
 | `LATENCIA_MAX_SEG` | `6` | Maximum simulated response latency in seconds |
+
+Assignments live only in the simulator process. A new `clave` receives the next label, and after `CANTIDAD_BOXES` successes the next label is `BOX-1` again. Wrapping does not release a box, and the simulator never returns an exhaustion error. HTTP 503 does not store the `clave`.
+
+`POST /control` accepts `fallos_consecutivos` (the next N new attempts return HTTP 503) and `retardo_seg` (forced wait in seconds, divided by 10 when `MODO_RAPIDO` is true). Send `retardo_seg: null` to return to the random wait. Omit a property to leave it unchanged. A repeated stored `clave` ignores control and returns the original box.
 
 ## 3. Database Initialization
 
