@@ -67,3 +67,10 @@ After events with `fecha_hora` less than or equal to `2026-12-16T12:00` are inge
 #### Scenario: dia_completo cola at 12:00
 - **WHEN** the official JSONL is loaded with corte `2026-12-16T12:00`, evaluation runs at that corte, and the queue is queried at that `referencia`
 - **THEN** `cola` matches `dia_completo.cola_esperada` from the JSON file in order
+
+### Requirement: Queue query survives bed unavailability
+`GET /cola` SHALL return HTTP 200 without calling the bed system when the bed system is unreachable, and SHALL still include `EN_COLA` episodes whose `estado_box` is `PENDIENTE_DE_BOX`.
+
+#### Scenario: Queue responds while beds are down
+- **WHEN** the bed system does not accept connections and `GET /cola` is called with a valid `referencia`
+- **THEN** the response is HTTP 200, no `POST /asignar` or `GET /estado` request is sent, and any `PENDIENTE_DE_BOX` episode that is `EN_COLA` remains in `cola` with `estado_box` `PENDIENTE_DE_BOX`
