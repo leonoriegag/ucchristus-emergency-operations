@@ -1,6 +1,7 @@
 """HTTP routes for event ingestion and reception auditing."""
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
@@ -20,6 +21,7 @@ from urgencia.aplicacion.procesar_evento import (
     procesar_evento_dict,
 )
 from urgencia.dominio.modelos import ResultadoRecepcion
+from urgencia.dominio.puertos import Reloj
 from urgencia.infraestructura.persistencia.repositorio import RepositorioSQLite
 
 router = APIRouter(tags=["Events"])
@@ -75,17 +77,17 @@ async def post_evento(request: Request) -> JSONResponse:
     return _map_resultado_http(resultado)
 
 
-@router.post("/eventos/lote", response_model=LoteResponse)
-def post_eventos_lote(lote: LoteRequest, request: Request) -> LoteResponse:
-    """Ingest a batch of events sequentially, each in its own transaction."""
-    repo = RepositorioSQLite(request.app.state.config.URGENCIA_BD)
-    reloj = request.app.state.reloj
-
+def _procesar_lote(
+    eventos: list[dict[str, Any]],
+    repo: RepositorioSQLite,
+    reloj: Reloj,
+) -> LoteResponse:
+    """Process batch items sequentially, each in its own transaction."""
     aceptados = 0
     duplicados = 0
     rechazados: list[EventoRechazadoResponse] = []
 
-    for item in lote.eventos:
+    for item in eventos:
         res = procesar_evento_dict(item, repo, reloj)
         if res.resultado is ResultadoRecepcion.ACEPTADO:
             aceptados += 1
@@ -104,9 +106,17 @@ def post_eventos_lote(lote: LoteRequest, request: Request) -> LoteResponse:
             )
 
     return LoteResponse(
-        recibidos=len(lote.eventos),
+        recibidos=len(eventos),
         aceptados=aceptados,
         duplicados=duplicados,
         rechazados=rechazados,
         alertas_generadas=0,
     )
+
+
+@router.post("/eventos/lote", response_model=LoteResponse)
+async def post_eventos_lote(lote: LoteRequest, request: Request) -> LoteResponse:
+    """Ingest a batch of events sequentially off the event loop."""
+    repo = RepositorioSQLite(request.app.state.config.URGENCIA_BD)
+    reloj = request.app.state.reloj
+    return await asyncio.to_thread(_procesar_lote, lote.eventos, repo, reloj)

@@ -78,7 +78,7 @@ paths:
   /eventos/lote:
     post:
       summary: Ingest a batch of events
-      description: Processes a list of events in order, each in its own transaction. Invalid events are reported without halting the batch.
+      description: Processes a list of events in order, each in its own transaction, off the event loop. Invalid events are reported without halting the batch.
       tags:
         - Events
       requestBody:

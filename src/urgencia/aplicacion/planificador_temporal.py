@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+from datetime import datetime
 
 from urgencia.aplicacion.consultar_cola import tiempos_objetivo_desde_config
 from urgencia.aplicacion.evaluacion_temporal import (
@@ -19,6 +20,8 @@ _LOGGER = logging.getLogger("urgencia.aplicacion.planificador_temporal")
 def ejecutar_ciclo_temporal(
     config: UrgenciaConfig,
     reloj: Reloj,
+    *,
+    referencia: datetime | None = None,
 ) -> ResultadoEvaluacionOperativa | None:
     """Execute one temporal evaluation cycle, isolating recoverable errors.
 
@@ -35,6 +38,7 @@ def ejecutar_ciclo_temporal(
             tiempos_objetivo,
             umbral_saturacion_c3=config.SATURACION_UMBRAL_C3,
             ventana_saturacion_min=config.SATURACION_VENTANA_MIN,
+            referencia=referencia,
         )
     except Exception as exc:
         duracion_ms = round((time.perf_counter_ns() - inicio_ns) / 1_000_000, 2)
