@@ -1,5 +1,7 @@
 # Development Guide
 
+Operator-facing install, run, replay, and delivery steps live in the root [`README.md`](../README.md). This guide keeps the longer development reference.
+
 This guide provides setup, configuration, execution, and testing instructions for the **Emergency Triage & Bed Assignment Service** (`urgencia`) and its **Simulated Bed System** (`simulador_camas`).
 
 ## Prerequisites
