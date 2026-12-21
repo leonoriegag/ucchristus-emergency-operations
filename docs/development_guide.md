@@ -91,14 +91,14 @@ OpenAPI interactive documentation is available at `http://localhost:8000/docs`.
 
 ## 5. CLI Usage
 
-The CLI (`src/urgencia/cli.py`) shares the same application use cases as the REST API:
+The CLI (`src/urgencia/cli.py`) shares the same application use cases as the REST API. Implemented commands are `servir` and `evaluar`. `cargar` (JSONL ingest) and `cola` are **not implemented** yet (Group 2); query the queue with `GET /cola`.
 
 ```bash
-# Load a JSONL dataset into the SQLite database
-python -m urgencia cargar 05_urgencia/eventos.jsonl
+# Load a JSONL dataset into the SQLite database (not implemented; Group 2)
+# python -m urgencia cargar 05_urgencia/eventos.jsonl
 
-# Display the prioritized queue at a reference timestamp
-python -m urgencia cola --referencia 2026-12-16T11:05
+# Display the prioritized queue (not implemented; use GET /cola)
+# python -m urgencia cola --referencia 2026-12-16T11:05
 
 # Run a single temporal evaluation cycle on demand
 python -m urgencia evaluar
@@ -119,19 +119,25 @@ pytest tests/unitarios/          # Pure domain rules (no DB, no network)
 pytest tests/integracion/        # HTTP contract + SQLite transactions
 pytest tests/conector/           # Single-attempt adapter + application retries (MockTransport)
 pytest tests/simulador/          # Bed simulator contract & fault injection
-pytest tests/extremo_a_extremo/  # CA1–CA6, full dataset, and out-of-order events
+pytest tests/extremo_a_extremo/  # Current E2E on this branch: CA2, CA5, CA6, Group 1 continuity/recovery (dataset/CA1–CA4/out-of-order are Group 2)
 ```
 
 Retries for the bed system are application-owned (`src/urgencia/aplicacion/asignacion_camas.py`). Each HTTP attempt is appended to `intento_asignacion` with a monotonic `numero_intento` per `clave`; `total_intentos` increments and is not reset on a later command. Persistence integrity on the assignment parent is classified (`paciente_desconocido`, `conflicto_episodio`, `conflicto_clave`); other SQLite uniqueness failures stay unclassified. The resilient use case raises `transaccion_abierta` if invoked inside `ejecutar_en_transaccion`.
 
 `POST /asignaciones-box` (`src/urgencia/aplicacion/asignar_box.py`) assigns one episode per command. An omitted body, `{}`, or null `paciente_id` selects the first eligible `EN_COLA` episode; an explicit id targets that patient. Reserve and close each use their own write transaction, and the bed HTTP call runs only after the reserve commits. The route reads the body on the event loop and runs the use case with `asyncio.to_thread` so other requests stay responsive. `ASIGNACION_EN_CURSO_TTL_SEG` bounds a fresh `EN_CURSO` lock. The first stored box returns HTTP 201 and leaves the patient `EN_COLA`. A repeat, a conflicting returned label for the same `clave`, or exhausted retries return HTTP 200. Exhausted retries set `PENDIENTE_DE_BOX` and keep the patient in the queue. When the returned label is already `BOX_ASIGNADO` to another episode and this episode has no stored box, the close is `box_ocupado`: HTTP 200 `pendiente_de_box`, `box` null, and one `inconsistencia_camas` alert. Pool wrap is not a release. The same `clave` is reused. A stored box on that `clave` is kept even if the new label is occupied. A free label after re-entry is the first response for the new `clave`; a `clave` the bed system already stored is not given a different label on a later command. If confirming the stored box hits the active-label index, that box stays and the command is `conflicto_integridad`.
 
+Ingest (`POST /eventos`) and `GET /cola` do not call the bed system. When every attempt of a command times out or fails to connect, the episode stays `PENDIENTE_DE_BOX` in the queue. Recovery is the next `POST /asignaciones-box` for that episode, not a worker and not `GET /estado` from `urgencia`. If the last attempt of a command times out after the simulator has already stored the `clave` (store-before-sleep), `GET /estado` on the simulator lists that assignment while local state is still pending; the following command confirms the same box and does not add a second `pendiente_de_box` alert. If the episode leaves `EN_COLA` in that window (`inicio_atencion` or discharge), Group 1 does not release the external row and does not reconcile via `GET /estado`. HU-07 task 7.1 (full dataset / CA1–CA6 / out-of-order) stays open for Group 2.
+
+Official simulator contract: `POST /asignar` and `GET /estado`. Extensions for tests: `SEMILLA`, `MODO_RAPIDO`, `CANTIDAD_BOXES`, `POST /control`. HTTP 503 does not bind a `clave`. Pool wrap is not a release. There is no box-release operation.
+
 ```bash
 pytest tests/unitarios/test_asignar_box.py
 pytest tests/integracion/test_asignar_box_sqlite.py
 pytest tests/integracion/test_asignaciones_box_http.py
+pytest tests/integracion/test_continuidad_camas_caidas.py
 pytest tests/simulador/test_servicio_camas.py
 pytest tests/extremo_a_extremo/
+pytest tests/extremo_a_extremo/test_recuperacion_pendiente_respuesta_tardia.py
 ```
 
 ### Coverage & Linting
