@@ -18,6 +18,9 @@ data/
 *.db-wal
 *.db-shm
 
+# Delivery archive (rebuild from README recipe)
+entrega-uc-christus-urgencia.zip
+
 # Tooling caches
 .pytest_cache/
 .ruff_cache/
