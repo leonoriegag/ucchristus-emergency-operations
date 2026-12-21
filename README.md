@@ -26,7 +26,8 @@ Copy [`.env.example`](.env.example) to `.env` and adjust paths if needed. Defaul
 
 - `URGENCIA_BD=data/urgencia.db`
 - `URL_CAMAS=http://localhost:8001`
-- `EVALUACION_AUTONOMA_HABILITADA=true` (HU-09 FastAPI **lifespan asyncio cycle** plus in-request evaluation; not a separate OS worker). Set `false` to disable the cycle.
+- `EVALUACION_INTERVALO_SEG=10`
+- `EVALUACION_AUTONOMA_HABILITADA=true` starts the HU-09 FastAPI **lifespan asyncio cycle** in the same process (not a separate OS worker). Ingest and GET do not persist SLA, escalation, or saturation. Set `false` to disable the cycle.
 
 ## Run
 
@@ -48,12 +49,14 @@ Health check (optional):
 curl http://127.0.0.1:8000/salud
 ```
 
-Useful HTTP contracts (full schemas in `docs/api-spec.yml`):
+Useful HTTP contracts on `urgencia` (full schemas in `docs/api-spec.yml`):
 
-- `GET /cola` — prioritized wait list
-- `POST /eventos` — ingest one event
+- `GET /cola` — prioritized wait list (read-only)
+- `GET /alertas` — persisted alerts (read-only)
+- `POST /eventos` — ingest one event (does not call beds; does not run temporal evaluation)
+- `POST /eventos/lote` — ingest a JSON array of events
 - `POST /asignaciones-box` — request a box assignment (does not ingest events)
-- `GET /salud` — liveness
+- `GET /salud` — liveness (`ultimo_contacto_camas` is always `null`)
 
 There is **no** CLI `cola` command. Queue inspection is HTTP `GET /cola` only.
 
@@ -61,16 +64,16 @@ There is **no** CLI `cola` command. Queue inspection is HTTP `GET /cola` only.
 
 ## Replay
 
-Load a UTF-8 JSONL dataset (skip lines after `--corte` when provided):
+The challenge dataset is `05_urgencia/eventos.jsonl`. The 12:00 oracle in `05_urgencia/ejemplos_aceptacion.json` uses corte `2026-12-16T12:00`. `cargar` reads the JSONL in file order (one transaction per line) and does not call the bed system or run temporal evaluation. Optional `--corte` skips lines whose `fecha_hora` is after that naive timestamp (`YYYY-MM-DDTHH:MM`).
 
 ```bash
-python -m urgencia cargar 05_urgencia/ejemplos/dia_completo.jsonl --corte 2026-01-15T12:00
+python -m urgencia cargar 05_urgencia/eventos.jsonl --corte 2026-12-16T12:00
 ```
 
-Run one temporal evaluation cycle. `--referencia` is a naive operational corte (`YYYY-MM-DDTHH:MM`). If omitted, `Reloj.ahora()` is used (wall clock). For dataset replay always pass `--referencia`; do not rely on wall-clock ticks from the lifespan cycle:
+Then run one temporal evaluation cycle at that same corte. `--referencia` is a naive operational corte. If omitted, `Reloj.ahora()` is used (wall clock). For dataset replay always pass `--referencia`; do not rely on wall-clock ticks from the lifespan cycle:
 
 ```bash
-python -m urgencia evaluar --referencia 2026-01-15T12:00
+python -m urgencia evaluar --referencia 2026-12-16T12:00
 ```
 
 After load/eval, inspect the wait list and request boxes (HTTP only; there is no CLI `cola`):
@@ -78,7 +81,7 @@ After load/eval, inspect the wait list and request boxes (HTTP only; there is no
 - `GET /cola`
 - `POST /asignaciones-box`
 
-Challenge example check:
+`scripts/verificar_ejemplos.py` loads the same JSONL through the 12:00 corte, evaluates at that referencia, and compares computed counts and queue rows to `ejemplos_aceptacion.json` (not hardcoded production figures):
 
 ```bash
 python scripts/verificar_ejemplos.py
@@ -112,12 +115,12 @@ Assignment is **not** ingest (D7). `POST /eventos` never calls the bed system. `
 ## Decisions
 
 - **Clocks:** event `fecha_hora` is naive local time. Evaluation corte is injectable (`--referencia` or `Reloj`); production default is wall clock.
-- **No extra OS worker:** `urgencia` is still one process. When `EVALUACION_AUTONOMA_HABILITADA=true`, FastAPI lifespan starts an asyncio cycle (`EVALUACION_INTERVALO_SEG`) that calls `ejecutar_ciclo_temporal` on wall clock, and ingest requests may also evaluate. Set the flag `false` to disable the cycle.
-- **No `urgencia` `GET /estado`:** bed occupancy is queried only when assigning boxes, against `simulador_camas`.
+- **No extra OS worker:** `urgencia` is still one process. When `EVALUACION_AUTONOMA_HABILITADA=true`, FastAPI lifespan starts an asyncio cycle (`EVALUACION_INTERVALO_SEG`) that calls `ejecutar_ciclo_temporal` with `Reloj.ahora()`. Dataset replay must use `evaluar --referencia`, not wall-clock ticks. Set the flag `false` to disable the cycle.
+- **No `urgencia` `GET /estado`:** that route belongs to `simulador_camas`. Recovery of `PENDIENTE_DE_BOX` is a later `POST /asignaciones-box`, not an `urgencia` status query.
 - **D7:** ingest and assignment are separate use cases.
 - **Auth:** none. Local evaluation only.
 
-**Two-hour bed outage:** JSONL `cargar`, `POST /eventos`, and `GET /cola` keep working. Failed or in-flight assignments remain `PENDIENTE_DE_BOX`. The HU-09 lifespan cycle may keep calling `URL_CAMAS` until beds return. Recovery is a later `POST /asignaciones-box` (or wait for that cycle). Ingest is not blocked by bed downtime.
+**Two-hour bed outage:** JSONL `cargar`, `POST /eventos`, and `GET /cola` keep working and do not call `URL_CAMAS`. Failed or in-flight assignments remain `PENDIENTE_DE_BOX`. The HU-09 lifespan cycle evaluates wait time only; it does not assign boxes or call the bed system. Recovery is a later `POST /asignaciones-box` with the stored clave. Ingest is not blocked by bed downtime.
 
 ## AI
 

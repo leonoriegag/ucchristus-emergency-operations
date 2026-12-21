@@ -57,6 +57,25 @@ def test_should_contain_required_headings_and_hu_08_03_command() -> None:
     assert "POST /asignaciones-box" in replay
     assert "GET /cola" in text
     assert "later `POST /asignaciones-box`" in text or "later POST /asignaciones-box" in text
+    _assert_dataset_replay_commands(replay)
+
+
+def test_should_document_real_dataset_replay_commands() -> None:
+    """Replay must name eventos.jsonl and the 12:00 corte, not the invented path/date."""
+    text = README_PATH.read_text(encoding="utf-8")
+    _assert_dataset_replay_commands(_replay_and_tests_sections(text))
+
+
+def _assert_dataset_replay_commands(replay: str) -> None:
+    """Guard essential replay facts without pinning README prose."""
+    assert "05_urgencia/eventos.jsonl" in replay
+    assert "2026-12-16T12:00" in replay
+    assert "python -m urgencia cargar" in replay
+    assert "--corte" in replay
+    assert "python -m urgencia evaluar --referencia" in replay
+    assert "python scripts/verificar_ejemplos.py" in replay
+    assert "05_urgencia/ejemplos/dia_completo.jsonl" not in replay
+    assert "2026-01-15" not in replay
 
 
 def test_should_omit_forbidden_members_when_delivery_zip_is_built(tmp_path: Path) -> None:

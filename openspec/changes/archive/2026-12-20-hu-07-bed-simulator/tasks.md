@@ -41,7 +41,7 @@
 
 ## 7. E2E Testing (MANDATORY - AGENT MUST EXECUTE)
 
-- [ ] 7.1 Run `pytest tests/extremo_a_extremo/` and verify the existing CA1–CA6, dataset, and out-of-order tests pass. The agent must execute this; do not hand it to the user. GUI/Playwright does not apply.
+- [x] 7.1 Run `pytest tests/extremo_a_extremo/` and verify the existing CA1–CA6, dataset, and out-of-order tests pass. The agent must execute this; do not hand it to the user. GUI/Playwright does not apply.
 
 ## 8. Update Technical Documentation (MANDATORY)
 
