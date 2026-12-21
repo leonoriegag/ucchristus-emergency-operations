@@ -87,14 +87,14 @@ The backend is a **single-process modular monolith** (`urgencia`) accompanied by
 ├── src/
 │   ├── urgencia/
 │   │   ├── __main__.py                # Entry point: python -m urgencia <command>
-│   │   ├── cli.py                     # Commands: servir, cargar, cola
+│   │   ├── cli.py                     # Commands: servir, cargar, evaluar (cola not implemented; use GET /cola)
 │   │   ├── config.py                  # pydantic-settings configuration
 │   │   ├── api/
 │   │   │   ├── app.py
 │   │   │   ├── errores.py
 │   │   │   ├── esquemas.py
 │   │   │   └── rutas/                 # eventos, cola, alertas, pacientes, registro, asignaciones, metricas, salud
-│   │   ├── aplicacion/                # procesar_evento, cargar_eventos, consultar_cola, asignar_box, etc.
+│   │   ├── aplicacion/                # procesar_evento, cargar_jsonl, consultar_cola, asignar_box, evaluacion_temporal, etc.
 │   │   ├── dominio/
 │   │   │   ├── modelos.py
 │   │   │   ├── estados.py             # State machine and rejection codes
@@ -162,7 +162,7 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 | Operational metadata (`recibido_en`, `en_curso_desde`) & retry scheduling | Operational time (`Reloj.ahora()`) | Injectable `RelojFijo` in tests |
 2. **Box Assignment Trigger (`D7`/`D9` vs `HU-05-02`) — RESOLVED (`HU-05-02`); recovery — RESOLVED (`HU-05-04A` / reduced `HU-05-04B`)**:
    - The only trigger is `POST /asignaciones-box`. Omitting `paciente_id` selects the first eligible `EN_COLA` episode. Event ingestion, `GET`, and the CLI do not call the bed system. Ingest and `GET /cola` stay available when the bed system refuses connections (`HU-05-04A`).
-   - Recovery of `PENDIENTE_DE_BOX` is a later `POST /asignaciones-box` with the stored `clave` `box:{paciente_id}:{triage_event_id}`. There is no worker, scheduler, circuit breaker, or `GET /estado` reconciliation inside `urgencia` (reduced `HU-05-04B`). If the last attempt of a command times out after the simulator has already bound that `clave`, the next command confirms the same box and does not emit a second `pendiente_de_box` alert. If the episode leaves `EN_COLA` while that `clave` is already stored externally, Group 1 does not release the box. HU-07 task 7.1 remains open until dataset/CA evidence (Group 2).
+   - Recovery of `PENDIENTE_DE_BOX` is a later `POST /asignaciones-box` with the stored `clave` `box:{paciente_id}:{triage_event_id}`. There is no worker, scheduler, circuit breaker, or `GET /estado` reconciliation inside `urgencia` (reduced `HU-05-04B`). If the last attempt of a command times out after the simulator has already bound that `clave`, the next command confirms the same box and does not emit a second `pendiente_de_box` alert. If the episode leaves `EN_COLA` while that `clave` is already stored externally, Group 1 does not release the box. HU-07 task 7.1 is evidenced by `pytest tests/extremo_a_extremo/` (dataset + CA1–CA6); archiving `hu-07-bed-simulator` is a separate step.
    - Local exclusivity (HU-05-03) is the partial unique index `uq_asignacion_box_box_activo`. D10 still means the simulator does not release labels; pool wrap is not a release.
 3. **Unparseable Event Auditing (`architecture.md` §6.3 vs `HU-01-03`) — RESOLVED (`HU-01-03`)**:
    - `HU-01-03` takes precedence: every received payload, including malformed JSON and payloads missing `event_id`/`paciente_id`, is persisted append-only in `evento_recibido` (using a synthetic `INVALID:<uuid4>` `event_id` when missing/unparseable and `motivo_codigo = 'payload_invalido'`) before returning HTTP `400`.
@@ -174,7 +174,7 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
 - **SRP**: Separate HTTP routing (`api/`), transaction orchestration (`aplicacion/`), pure rules (`dominio/`), and persistence/HTTP adapters (`infraestructura/`).
 - **OCP / DIP**: Depend on `Repositorio`, `ConectorCamas`, and `Reloj` protocols in `dominio/puertos.py`; inject concrete adapters at startup or in tests.
 - **ISP**: Keep port interfaces focused on the exact operations required by use cases.
-- **DRY**: Centralize state transition rules in `dominio/estados.py`, temporal evaluation in `dominio/evaluacion.py`, and error mapping in `api/errores.py`. Never duplicate validation or escalation logic across `POST /eventos`, `POST /eventos/lote`, and `cli.py`.
+- **DRY**: Centralize state transition rules in `dominio/estados.py`, temporal evaluation in `dominio/evaluacion.py`, and error mapping in `api/errores.py`. Never duplicate validation or escalation logic across `POST /eventos`, `POST /eventos/lote`, and `cli.py`. `POST /eventos/lote` runs the sequential batch off the event loop (`asyncio.to_thread`).
 
 ---
 
@@ -250,7 +250,7 @@ The following tensions exist between `architecture.md` and `user-stories.md` and
   - `tests/integracion/`: HTTP contract, SQLite transactions, unique constraints, rollback, migrations via `TestClient` + temp SQLite file.
   - `tests/conector/`: `httpx.MockTransport` for timeouts, retries, fixed key, 4xx/5xx/invalid body.
   - `tests/simulador/`: Simulator contract, deterministic seed, fast mode (`/10` latency), `POST /control`.
-  - `tests/extremo_a_extremo/`: Automated CA1–CA6, full dataset verification against `05_urgencia/ejemplos_aceptacion.json`, bed-system outage scenario, and out-of-order event permutations.
+  - `tests/extremo_a_extremo/` plus `tests/integracion/test_asignar_box_sqlite.py`: HU-08-03 command — CA1–CA6, full dataset verification against `05_urgencia/ejemplos_aceptacion.json`, bed-system outage, out-of-order events, and box-exclusivity concurrency.
 - **Determinism**: Use fast mode and injectable/mocked clocks in tests; never sleep for real 3–6 s delays in unit/integration suites.
 
 ---

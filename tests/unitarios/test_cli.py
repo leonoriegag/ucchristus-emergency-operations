@@ -48,6 +48,25 @@ def test_should_parse_evaluar_command() -> None:
     parser = build_parser()
     args = parser.parse_args(["evaluar"])
     assert args.command == "evaluar"
+    assert args.referencia is None
+
+
+def test_should_pass_referencia_to_temporal_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify evaluar --referencia is forwarded as the evaluation corte."""
+    from datetime import datetime
+
+    mock_ciclo = MagicMock(return_value=object())
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_eval_ref.db"))
+    monkeypatch.setattr("urgencia.cli.ejecutar_ciclo_temporal", mock_ciclo)
+
+    exit_code = main(["evaluar", "--referencia", "2026-12-16T12:00"])
+
+    assert exit_code == 0
+    _, kwargs = mock_ciclo.call_args
+    assert kwargs["referencia"] == datetime(2026, 12, 16, 12, 0)
 
 
 def test_should_execute_temporal_cycle_when_evaluar_command_executed(
@@ -63,6 +82,40 @@ def test_should_execute_temporal_cycle_when_evaluar_command_executed(
 
     assert exit_code == 0
     mock_ciclo.assert_called_once()
+    _, kwargs = mock_ciclo.call_args
+    assert kwargs["referencia"] is None
+
+
+def test_should_return_nonzero_when_referencia_timestamp_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Invalid --referencia must exit 1 without running the temporal cycle."""
+    mock_ciclo = MagicMock(return_value=object())
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_eval_bad.db"))
+    monkeypatch.setattr("urgencia.cli.ejecutar_ciclo_temporal", mock_ciclo)
+
+    exit_code = main(["evaluar", "--referencia", "not-a-timestamp"])
+
+    assert exit_code == 1
+    mock_ciclo.assert_not_called()
+
+
+def test_should_return_nonzero_when_corte_timestamp_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Invalid --corte must exit 1 without loading the file."""
+    mock_cargar = MagicMock()
+    jsonl = tmp_path / "x.jsonl"
+    jsonl.write_text("", encoding="utf-8")
+    monkeypatch.setenv("URGENCIA_BD", str(tmp_path / "cli_cargar_bad.db"))
+    monkeypatch.setattr("urgencia.cli.cargar_jsonl", mock_cargar)
+
+    exit_code = main(["cargar", str(jsonl), "--corte", "bad"])
+
+    assert exit_code == 1
+    mock_cargar.assert_not_called()
 
 
 def test_should_return_nonzero_when_evaluar_cycle_fails(
