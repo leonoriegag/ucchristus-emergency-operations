@@ -136,10 +136,14 @@ Implementation used AI agents (Cursor) under OpenSpec + LIDR Specboot (`openspec
 
 ### Delivery zip
 
-Exclude secrets, venvs, databases, `.git/`, `lidr-specboot/`, `.cursor/`, and `code-audit-report.md`. From the repository root:
+If a ZIP package is required, exclude secrets, virtual environments, databases, `.git/`, `lidr-specboot/`, `.cursor/`, and `code-audit-report.md`.
+
+From the repository root, generate the package with:
 
 ```bash
 python scripts/empaquetar_entrega.py
 ```
 
-Organizers have not published a zip size cap; use the measured byte size of `entrega-uc-christus-urgencia.zip` after running the command above.
+The generated file is `entrega-uc-christus-urgencia.zip`. Verify that its size does not exceed the challenge's 50 MB limit before submitting it.
+
+The public GitHub repository can be submitted directly; a ZIP is not required when providing a repository URL.
